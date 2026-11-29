@@ -740,14 +740,23 @@ watch([searchString, memoExpanded], bindKeyboard)
 /** 动态设置标题和 favicon */
 const applySiteMeta = () => {
   document.title = setting.value.title || 'Nav'
-  const href = setting.value.favicon || '/favicon.ico'
-  let link = document.querySelector<HTMLLinkElement>("link[rel~='icon']")
-  if (!link) {
-    link = document.createElement('link')
-    link.rel = 'icon'
-    document.head.appendChild(link)
+  // 设置里可能存的是相对文件名（favicon.ico），补上根路径，避免在子路由下解析成子路径
+  const toSrc = (url: string) => (url && !/^(https?:|data:|\/)/i.test(url) ? `/${url}` : url)
+  const favicon = toSrc(setting.value.favicon) || '/favicon.ico'
+  // 192 图标由上传的 logo 自动生成（正方形、体积小）；还是内置默认值时退回网站 logo 本身
+  const logo192 = toSrc(setting.value.logo192)
+  const icon = logo192 && !/\/logo192\.png$/i.test(logo192) ? logo192 : favicon
+
+  // index.html 里预置了多条 rel=icon，浏览器会优先用声明了尺寸的那条，
+  // 只改第一条会导致换 logo 后 tab 图标不变，所以整组重建
+  document.querySelectorAll<HTMLLinkElement>("link[rel~='icon']").forEach((link) => link.remove())
+  const link = document.createElement('link')
+  link.rel = 'icon'
+  if (/\.png(\?|$)/i.test(icon)) {
+    link.type = 'image/png'
   }
-  link.href = href
+  link.href = icon
+  document.head.appendChild(link)
 }
 
 const init = async () => {

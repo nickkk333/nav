@@ -18,52 +18,51 @@
     <el-card shadow="never" class="admin-card">
       <template #header>修改网站信息</template>
       <el-form ref="settingFormRef" v-loading="loading" :model="settingForm" :rules="settingRules" label-width="140px">
-        <el-form-item label="网站 logo" prop="favicon">
-          <el-tooltip content="输入或上传 logo，仅支持 png 或 svg 格式" placement="top">
-            <ImageUploader
-              v-model="settingForm.favicon"
-              placeholder="请输入网站 logo"
-              accept=".png,.svg"
-            />
-          </el-tooltip>
-        </el-form-item>
         <el-form-item label="网站标题" prop="title">
           <el-input v-model="settingForm.title" placeholder="请输入网站标题" />
         </el-form-item>
         <el-form-item label="公信部备案" prop="govRecord">
           <el-input v-model="settingForm.govRecord" placeholder="请输入网站备案信息" />
         </el-form-item>
+        <el-form-item label="网站 logo" prop="favicon">
+          <ImageUploader
+            v-model="settingForm.favicon"
+            variant="card"
+            placeholder="请输入网站 logo"
+            accept=".png,.svg,.ico"
+            :previews="logoPreviews"
+            hint="上传一张图片即可，右侧 192x192 / 512x512 图标会自动生成；支持 png / svg / ico，大小不超过 5MB"
+            @uploaded="handleLogoUploaded"
+          />
+        </el-form-item>
         <el-form-item label="首页背景图" prop="backgroundImage">
-          <el-tooltip
-            content="上传或填写图片地址，前台首页会作为全屏背景图；留空则使用必应每日壁纸"
-            placement="top"
-          >
-            <ImageUploader
-              v-model="settingForm.backgroundImage"
-              preview
-              placeholder="上传图片或输入图片地址，留空则使用必应每日壁纸"
-            />
+          <ImageUploader
+            v-model="settingForm.backgroundImage"
+            variant="cover"
+            placeholder="上传图片或输入图片地址，留空则使用必应每日壁纸"
+            hint="前台首页会作为全屏背景图；留空则使用必应每日壁纸"
+          />
+        </el-form-item>
+        <el-form-item label="无图标填充图" prop="defaultLogo">
+          <ImageUploader
+            v-model="settingForm.defaultLogo"
+            variant="list"
+            accept=".png,.svg,.webp"
+            placeholder="上传图片或输入图片地址（推荐 png），留空则用名称首字符占位"
+            hint="工具或搜索引擎没有自己的图标时用来填充的图片（相当于替换内置的 default.png）；留空则用名称首字符占位"
+          />
+        </el-form-item>
+        <el-form-item label="主题配色">
+          <el-tooltip content="全站配色：自动按系统偏好与时间切换，浅色 / 深色为固定配色；保存后立即生效" placement="top">
+            <el-segmented v-model="settingForm.colorTheme" :options="themeOptions" class="theme-segmented" />
           </el-tooltip>
         </el-form-item>
-        <el-form-item label="默认图标" prop="defaultLogo">
-          <el-tooltip
-            content="工具或搜索引擎没有自己的图标时显示的图片（相当于替换内置的 default.png）；留空则用名称首字符占位"
-            placement="top"
-          >
-            <ImageUploader
-              v-model="settingForm.defaultLogo"
-              accept=".png,.svg,.webp"
-              preview
-              placeholder="上传图片或输入图片地址（推荐 png），留空则用名称首字符占位"
-            />
-          </el-tooltip>
-        </el-form-item>
-        <el-form-item label="便签附件存储目录">
-          <el-tooltip
-            content="便签上传的图片/附件保存目录，必应每日壁纸会保存在该目录下的「每日壁纸」子目录。可填相对路径或绝对路径；留空使用默认目录（普通部署为 ./data/memo-files，飞牛原生安装为共享目录 Nav/memo-files）。修改后已有文件不会自动迁移"
-            placement="top"
-          >
-            <el-input v-model="settingForm.memoFileDir" clearable placeholder="留空使用默认目录" />
+        <el-form-item label="默认跳转方式" prop="jumpTargetBlank">
+          <el-tooltip content="选择点击卡片后默认的跳转方式" placement="top">
+            <el-radio-group v-model="settingForm.jumpTargetBlank">
+              <el-radio :value="false">原地跳转</el-radio>
+              <el-radio :value="true">新标签页</el-radio>
+            </el-radio-group>
           </el-tooltip>
         </el-form-item>
         <el-form-item label="默认搜索引擎">
@@ -74,13 +73,12 @@
             </el-select>
           </el-tooltip>
         </el-form-item>
-        <el-form-item label="主题配色">
-          <el-tooltip content="全站配色：自动按系统偏好与时间切换，浅色 / 深色为固定配色；保存后立即生效" placement="top">
-            <el-select v-model="settingForm.colorTheme" style="width: 100%">
-              <el-option label="自动" value="auto" />
-              <el-option label="浅色" value="light" />
-              <el-option label="深色" value="dark" />
-            </el-select>
+        <el-form-item label="便签附件存储目录">
+          <el-tooltip
+            content="便签上传的图片/附件保存目录，必应每日壁纸会保存在该目录下的「每日壁纸」子目录。可填相对路径或绝对路径；留空使用默认目录（普通部署为 ./data/memo-files，飞牛原生安装为共享目录 Nav/memo-files）。修改后已有文件不会自动迁移"
+            placement="top"
+          >
+            <el-input v-model="settingForm.memoFileDir" clearable placeholder="留空使用默认目录" />
           </el-tooltip>
         </el-form-item>
         <el-form-item label="卡片持续显示时间">
@@ -92,24 +90,6 @@
               :step="1"
               controls-position="right"
             />
-          </el-tooltip>
-        </el-form-item>
-        <el-form-item label="默认跳转方式" prop="jumpTargetBlank">
-          <el-tooltip content="选择点击卡片后默认的跳转方式" placement="top">
-            <el-select v-model="settingForm.jumpTargetBlank" style="width: 100%">
-              <el-option label="原地跳转" :value="false" />
-              <el-option label="新标签页" :value="true" />
-            </el-select>
-          </el-tooltip>
-        </el-form-item>
-        <el-form-item label="logo 192x192" prop="logo192">
-          <el-tooltip content="192x192 大小的 logo，用于实现可安装的 web 应用" placement="top">
-            <ImageUploader v-model="settingForm.logo192" placeholder="192x192 大小的 logo 链接" />
-          </el-tooltip>
-        </el-form-item>
-        <el-form-item label="logo 512x512" prop="logo512">
-          <el-tooltip content="512x512 大小的 logo，用于实现可安装的 web 应用" placement="top">
-            <ImageUploader v-model="settingForm.logo512" placeholder="512x512 大小的 logo 链接" />
           </el-tooltip>
         </el-form-item>
         <el-form-item label="隐藏管理员后台卡片">
@@ -174,12 +154,20 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
-import { fetchGetAllSearchEngines, fetchUpdateSetting, fetchUpdateSiteConfig, fetchUpdateUser, resolveError } from '../../api'
+import { fetchGetAllSearchEngines, fetchUpdateSetting, fetchUpdateSiteConfig, fetchUpdateUser, fetchUploadImage, resolveError } from '../../api'
 import { useAdminStore } from '../../stores/admin'
 import ImageUploader from '../../components/ImageUploader.vue'
+import { createSquarePng } from '../../utils/image'
 import { DEFAULT_CARDS_PER_ROW, MAX_CARDS_PER_ROW } from '../../utils/setting'
 import { DEFAULT_CARD_SHOW_DURATION, MAX_CARD_SHOW_DURATION, MIN_CARD_SHOW_DURATION, setColorTheme } from '../../utils/theme'
 import type { SearchEngine } from '../../types'
+
+/** 主题配色的分段选项：自动跟随系统偏好与时间，浅色 / 深色为固定配色 */
+const themeOptions = [
+  { label: '自动', value: 'auto' },
+  { label: '浅色', value: 'light' },
+  { label: '深色', value: 'dark' },
+]
 
 const defaultSettingForm = () => ({
   favicon: 'favicon.ico',
@@ -224,6 +212,27 @@ const siteConfigForm = reactive({
   cardsPerRow: DEFAULT_CARDS_PER_ROW,
 })
 
+/** 网站 logo 的右侧预览：favicon 用原图，192 / 512 用上传后自动生成的方形 PNG */
+const logoPreviews = computed(() => [
+  { label: 'favicon.ico', url: settingForm.favicon, size: 32 },
+  { label: '192x192', url: settingForm.logo192, size: 80 },
+  { label: '512x512', url: settingForm.logo512, size: 120 },
+])
+
+/** 上传网站 logo 后，用同一张图生成 192 / 512 方形 PNG 再上传，替代原来的两个独立字段 */
+const handleLogoUploaded = async (file: File) => {
+  try {
+    const [png192, png512] = await Promise.all([createSquarePng(file, 192), createSquarePng(file, 512)])
+    const [url192, url512] = await Promise.all([fetchUploadImage(png192), fetchUploadImage(png512)])
+    settingForm.logo192 = url192 || settingForm.favicon
+    settingForm.logo512 = url512 || settingForm.favicon
+  } catch {
+    // 少数图片（比如没有固有尺寸的 svg）画不进 canvas，退回原图，避免图标缺失
+    settingForm.logo192 = settingForm.favicon
+    settingForm.logo512 = settingForm.favicon
+  }
+}
+
 const userRules: FormRules = {
   name: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
@@ -233,8 +242,6 @@ const settingRules: FormRules = {
   favicon: [{ required: true, message: '请输入网站 logo 链接', trigger: 'blur' }],
   title: [{ required: true, message: '请输入网站 title', trigger: 'blur' }],
   jumpTargetBlank: [{ required: true, message: '这是必填项', trigger: 'change' }],
-  logo192: [{ required: true, message: '请输入 192x192 大小的 logo 链接', trigger: 'blur' }],
-  logo512: [{ required: true, message: '请输入 512x512 大小的 logo 链接', trigger: 'blur' }],
 }
 
 const syncForms = () => {
