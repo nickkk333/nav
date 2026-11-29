@@ -57,9 +57,10 @@ jobs:
           npm --prefix ui run type-check
           npm --prefix ui run build
 
+  # 用 macos runner：macOS 版系统托盘依赖 cgo，只有 macOS 能原生编译（详见 .goreleaser.yml）
   snapshot:
     name: GoReleaser snapshot build
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     needs: goreleaser-config
     if: github.event_name != 'pull_request'
     steps:

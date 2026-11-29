@@ -1,7 +1,7 @@
 # ============================================================
 # 发布流水线
 #   1. 从 .nvmrc 读取统一的 Node 版本，构建 Vue3 前端（产物 ./public）
-#   2. GoReleaser 交叉编译单文件程序：Windows / Linux / macOS
+#   2. GoReleaser 构建单文件程序：Windows / Linux 交叉编译，macOS 原生编译（系统托盘依赖 cgo）
 #   3. Docker：多架构镜像推送 GHCR，并把 amd64、arm64 离线镜像包上传 Release
 #   4. 飞牛OS：按 fnOS .fpk 规范打包（原生安装，不使用 Docker）并上传 Release
 # ============================================================
@@ -33,10 +33,12 @@ jobs:
         id: node
         run: echo "node-version=$(tr -d '[:space:]' < .nvmrc)" >> "$GITHUB_OUTPUT"
 
-  # ---------------------------------------------------------- Windows / Linux 二进制
+  # ---------------------------------------------------------- Windows / Linux / macOS 二进制
+  # 跑在 macos runner 上：macOS 版的系统托盘依赖 cgo，只能在 macOS 上原生编译；
+  # linux / windows 在这个 runner 上仍是 CGO_ENABLED=0 交叉编译（见 .goreleaser.yml）
   binaries:
     name: Binaries
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     needs: meta
     steps:
       - name: Checkout

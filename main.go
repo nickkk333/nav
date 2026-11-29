@@ -17,6 +17,7 @@ import (
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 	"github.com/nickkk333/nav/database"
+	"github.com/nickkk333/nav/desktop"
 	"github.com/nickkk333/nav/handler"
 	"github.com/nickkk333/nav/logger"
 	"github.com/nickkk333/nav/middleware"
@@ -214,9 +215,30 @@ func main() {
 	// 优雅退出
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-	<-quit
-	logger.LogInfo("收到退出信号，正在关闭服务...")
 
+	// 桌面端（Windows / macOS）额外提供系统托盘：右键可开关开机自启动、打开管理页面、退出。
+	// 托盘必须占用主 goroutine（macOS 菜单栏要求主线程），所以服务端放到上面的 goroutine 里；
+	// 收到系统信号时先让托盘退出，再走统一的优雅关闭
+	if desktop.Available() {
+		go func() {
+			<-quit
+			desktop.Quit()
+		}()
+		desktop.Run(desktop.Options{
+			URL:     fmt.Sprintf("http://localhost:%s", *port),
+			Version: version,
+		})
+		logger.LogInfo("托盘已退出，正在关闭服务...")
+	} else {
+		<-quit
+		logger.LogInfo("收到退出信号，正在关闭服务...")
+	}
+
+	shutdown(srv)
+}
+
+// shutdown 优雅关闭 HTTP 服务
+func shutdown(srv *http.Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

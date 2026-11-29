@@ -78,7 +78,7 @@ help: ## 显示所有可用命令
 	@$(call MSG,  make build              Build local binary bin/$(BINARY))
 	@$(call MSG,  make build-linux        Build Linux amd64 static binary (for Docker))
 	@$(call MSG,  make build-linux-arm64  Build Linux arm64 static binary)
-	@$(call MSG,  make build-windows-amd64 Build Windows amd64 static binary)
+	@$(call MSG,  make build-windows-amd64 Build Windows amd64 binary (GUI subsystem, tray icon))
 	@$(call MSG,  make build-all          Build all release binaries)
 	@$(call MSG,  make run                Run locally (default port $(PORT)))
 	@$(call MSG,  make dev                Start backend and frontend dev servers together)
@@ -135,9 +135,9 @@ build-linux-arm64: ui-build ## 构建 Linux arm64 静态二进制
 	$(LINUX_ARM64_ENV) go build -trimpath -tags timetzdata -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/$(BINARY)-linux-arm64 .
 
 .PHONY: build-windows-amd64
-build-windows-amd64: ui-build ## 构建 Windows amd64 静态二进制（发布 Windows 版使用）
+build-windows-amd64: ui-build ## 构建 Windows amd64 二进制（GUI 子系统，不弹控制台，发布 Windows 版使用）
 	@$(MKDIR) $(DIST_DIR)
-	$(WINDOWS_AMD64_ENV) go build -trimpath -tags timetzdata -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/$(BINARY)-windows-amd64.exe .
+	$(WINDOWS_AMD64_ENV) go build -trimpath -tags timetzdata -ldflags="$(LDFLAGS) -H windowsgui" -o $(DIST_DIR)/$(BINARY)-windows-amd64.exe .
 
 .PHONY: build-all
 build-all: build-linux build-linux-arm64 build-windows-amd64 ## 构建全部平台二进制

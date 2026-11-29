@@ -2,7 +2,7 @@
 # GoReleaser 配置（version 必须为 2，否则 goreleaser-action@v6 会直接报错）
 # CI/CD 构建流程（单文件可执行程序）
 # 前端：ui -> 构建产物输出到 ./public（供 go:embed 使用）
-# 后端：Go 交叉编译为静态二进制
+# 后端：Go 编译为单文件二进制（linux / windows 静态交叉编译，macOS 需要 cgo 原生编译）
 # ============================================================
 version: 2
 
@@ -13,15 +13,20 @@ before:
     - npm --prefix ui ci --no-audit --no-fund
     - npm --prefix ui run build
 
+# macOS 的系统托盘菜单（fyne.io/systray）依赖 cgo，只能在 macOS 上开 cgo 原生编译；
+# linux / windows 保持 CGO_ENABLED=0 纯静态交叉编译（Windows 的托盘实现是纯 Go，不需要 cgo），
+# 所以发布 / 预校验流水线的 GoReleaser 任务都跑在 macos runner 上
 builds:
   - env:
-      - CGO_ENABLED=0
+      - 'CGO_ENABLED={{ if eq .Os "darwin" }}1{{ else }}0{{ end }}'
     flags:
       - -trimpath
     tags:
       - timetzdata
+    # Windows 用 -H windowsgui 编成 GUI 子系统程序：双击 / 开机自启动都不会弹出黑色命令行窗口，
+    # 托盘图标照常出现在任务栏通知区域
     ldflags:
-      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}}
+      - -s -w -X main.version={{.Version}} -X main.commit={{.Commit}}{{ if eq .Os "windows" }} -H windowsgui{{ end }}
     # v2 中使用 targets 显式列出目标（等价于旧的 goos/goarch + ignore）
     targets:
       - linux_amd64
