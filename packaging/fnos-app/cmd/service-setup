@@ -1,8 +1,8 @@
 #!/bin/bash
 # Nav 原生（非 Docker）安装的生命周期配置：
 #   - 内部数据目录（数据库 / 图片 / 图标缓存 / 自动备份）= 应用私有数据目录（TRIM_PKGVAR）
-#   - 用户文件目录（便签附件 / 必应壁纸）来自安装向导：留空使用飞牛共享目录 Nav，
-#     填写宿主机路径时由用户在「应用设置 → 授权目录」授权后即可写入
+#   - 用户文件目录（便签附件 / 必应壁纸）固定使用飞牛共享目录 Nav，安装时不再询问；
+#     需要换目录时在后台「系统设置 → 便签附件存储目录」填写，并到「应用设置 → 授权目录」授权
 #
 # 注意：本文件会被 shared/cmd/common 之后的 main / installer 通过 `.` 加载，
 # 因此可以直接使用 install_log 等公共函数。
@@ -22,7 +22,7 @@ fi
 # 内部数据目录：应用私有目录，系统已保证应用用户可写
 DATA_DIR="${TRIM_PKGVAR}"
 
-# 用户文件目录优先级：安装向导配置 > 飞牛共享目录 > 内部数据目录
+# 用户文件目录优先级：nav.env 里的旧配置（老安装包写入） > 飞牛共享目录 > 内部数据目录
 FILES_DIR="${NAV_FILES_DIR:-}"
 if [ -z "$FILES_DIR" ]; then
     FILES_DIR="$DATA_SHARE"
@@ -55,24 +55,6 @@ dir_writable() {
     return 0
 }
 
-# 把安装向导里填写的目录写入配置；留空表示继续使用共享目录
-save_files_dir() {
-    local dir="$1"
-    [ -n "$dir" ] || return 0
-    # 去掉换行、首尾空白与末尾斜杠，拒绝根目录和带引号的路径（会被 source 解析坏）
-    dir="$(printf '%s' "$dir" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-    if [ -z "$dir" ] || [ "$dir" = "/" ] || printf '%s' "$dir" | grep -qE '["'"'"'`$]'; then
-        install_log "忽略无效的文件存储目录：$1"
-        return 0
-    fi
-    while [ "${dir%/}" != "$dir" ]; do
-        dir="${dir%/}"
-    done
-    printf 'NAV_FILES_DIR="%s"\n' "$dir" > "$CONF_FILE"
-    chmod 600 "$CONF_FILE" 2>/dev/null || true
-    install_log "文件存储目录：${dir}"
-}
-
 # 旧版 Docker 安装的 /app/data 就是共享目录根：把数据库与图片导入应用私有目录，
 # 这样从 Docker 版切换到原生版时数据不丢（共享目录里的壁纸/附件仍按原路径使用）
 import_legacy_data() {
@@ -102,16 +84,7 @@ import_legacy_data() {
 }
 
 service_postinst() {
-    # 安装向导填了自定义目录才写入配置；留空时保持共享目录默认值
-    save_files_dir "${wizard_files_dir:-}"
-    # 保存后重新解析，保证下面的检查针对最终生效的目录
-    if [ -r "$CONF_FILE" ]; then
-        . "$CONF_FILE"
-    fi
-    if [ -n "${NAV_FILES_DIR:-}" ]; then
-        FILES_DIR="${NAV_FILES_DIR%/}"
-    fi
-    export NAV_FILES_DIR="$FILES_DIR"
+    # 安装时不再询问文件目录：固定用共享目录；旧安装包写入 nav.env 的自定义目录继续生效
     import_legacy_data
     if dir_writable "$FILES_DIR"; then
         install_log "文件存储目录可用：${FILES_DIR}"
