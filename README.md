@@ -85,6 +85,7 @@
 ├── api-website/         # OpenAPI 描述与 Redoc API 文档页
 ├── desktop/             # Windows / macOS 系统托盘与开机自启动
 ├── packaging/fnos-app/  # 飞牛OS（FnOS）.fpk 打包脚本（原生安装）
+├── packaging/windows/   # Windows 安装包（NSIS）脚本
 ├── images/              # README 预览截图
 ├── Makefile             # 常用构建命令
 ├── Dockerfile           # 多阶段构建（前端 -> 后端 -> 运行镜像）
@@ -233,7 +234,8 @@ data/
 
 | 产物 | 说明 |
 | --- | --- |
-| `nav_<版本>_windows_amd64.zip` | Windows amd64 单文件可执行程序 |
+| `nav_<版本>_windows_amd64_setup.exe` | Windows 安装包（NSIS）：装到当前用户目录，注册到「设置 → 应用」，带开始菜单快捷方式与开机自启动选项 |
+| `nav_<版本>_windows_amd64.zip` | Windows amd64 便携版（解压即用，不写注册表） |
 | `nav_<版本>_linux_amd64.tar.gz` | Linux amd64 静态二进制（另有 arm64 / arm 版本） |
 | `nav_<版本>_darwin_amd64.tar.gz` | macOS amd64 / arm64 单文件可执行程序 |
 | `nav-docker-amd64.tar.gz` | Docker 离线镜像包，`gunzip -c ... \| docker load` 后即可运行（另有 arm64 版） |
@@ -246,6 +248,21 @@ data/
 > 本地等价命令：`make goreleaser-check`（快速校验配置）、`make goreleaser-snapshot`（完整演练，产物落在 `dist/`）。
 
 ## 安装方法
+
+### Windows
+
+两种用法，任选一个：
+
+**安装包（推荐）**：下载 `nav_<版本>_windows_amd64_setup.exe` 双击安装。
+
+- 装到 `%LOCALAPPDATA%\Programs\Nav`（当前用户目录，不需要管理员权限），可在「设置 → 应用 → 安装的应用」里看到 Nav 并从这里卸载。
+- 安装过程中可选「桌面快捷方式」和「开机自启动」，后者默认勾选，之后也可以在托盘菜单里关掉。
+- 程序数据保存在安装目录下的 `data`（即 `%LOCALAPPDATA%\Programs\Nav\data`）；**卸载会保留这个目录**，重装后数据还在。
+- 升级时直接运行新版本的安装包覆盖安装即可，数据不受影响（安装程序会先结束正在运行的实例）。
+
+**便携版**：下载 `nav_<版本>_windows_amd64.zip`，解压后双击 `nav.exe`。不写注册表、不会出现在「安装的应用」里，数据保存在 `nav.exe` 旁边的 `data`；开机自启动直接勾选托盘菜单里的开关。
+
+> 两种方式用的是同一套托盘菜单与开机自启动逻辑（写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Nav` 值）。
 
 ### Docker
 
