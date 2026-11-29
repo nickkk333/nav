@@ -192,12 +192,37 @@ func GetMIME(suffix string) string {
 }
 
 // DataDir 返回应用内部数据目录（数据库、图片、图标缓存、自动备份）：
-// 默认 ./data；设置环境变量 NAV_DATA_DIR 可覆盖（飞牛OS 原生安装时指向应用私有数据目录）
+// 默认是可执行文件所在目录下的 data，设置环境变量 NAV_DATA_DIR 可覆盖（飞牛OS 原生安装时指向应用私有数据目录）。
+// 不能用相对当前工作目录的 "./data"：Windows 启动项拉起进程时工作目录是 C:\Windows\System32，
+// 在那里建不了数据库，双击能开、开机自启动却起不来
 func DataDir() string {
 	if dir := strings.TrimSpace(os.Getenv("NAV_DATA_DIR")); dir != "" {
 		return filepath.Clean(dir)
 	}
+	if dir := exeDir(); dir != "" {
+		return filepath.Join(dir, "data")
+	}
 	return "./data"
+}
+
+// exeDir 返回可执行文件所在目录。
+// `go run` / `go test` 的可执行文件放在系统临时目录里（每次运行都变），
+// 拿它当数据根目录没有意义，这时返回空字符串，让调用方退回 ./data
+func exeDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Dir(exe)
+	tmp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return dir
+	}
+	rel, err := filepath.Rel(tmp, dir)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return ""
+	}
+	return dir
 }
 
 // FilesDir 返回用户文件的根目录（便签附件、必应壁纸）：

@@ -31,7 +31,7 @@ func TableExists(tableName string) bool {
 
 func InitDB() {
 	var err error
-	// 数据目录默认 ./data，可用 NAV_DATA_DIR 覆盖（飞牛OS 原生安装指向共享目录）
+	// 数据目录默认是可执行文件旁的 data，可用 NAV_DATA_DIR 覆盖（飞牛OS 原生安装指向共享目录）
 	dir := utils.DataDir()
 	utils.PathExistsOrCreate(dir)
 	// 创建数据库
