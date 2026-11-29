@@ -307,7 +307,8 @@ Windows 与 macOS 版启动后会在任务栏通知区域（Windows）或菜单�
 | 退出 | 结束进程（关闭浏览器标签页不会退出程序） |
 
 - Windows 版编译为 GUI 子系统程序（`-H windowsgui`）：双击或开机自启动都不会弹出黑色命令行窗口，只在托盘显示图标；需要看启动日志时在命令行里运行它即可，日志会输出到该终端（关闭终端不会退出程序，退出请用托盘菜单）。
-- Windows 的「开机自启动」写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `Nav` 值，内容是可执行文件的完整路径与启动参数（例如 `-port`），不需要管理员权限；取消勾选即删除该值。
+- 如果看不到托盘图标：Windows 11 会把新程序（或换过存放目录的程序）的图标收进任务栏的 `^`（隐藏的图标）里。点开 `^` 把 Nav 拖到任务栏上，或在「设置 → 个性化 → 任务栏 → 其他系统托盘图标」里把 `Nav` 打开即可，之后同一路径的程序会一直显示。程序由「启动」项拉起，登录后可能要等一两分钟才出现。
+- Windows 的「开机自启动」写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `Nav` 值，内容是可执行文件的完整路径与启动参数（例如 `-port`），不需要管理员权限；勾选时会同时清掉系统「启动」开关里记下的禁用标记（在任务管理器里关掉过也能重新生效），取消勾选即删除该值。
 - macOS 的「开机自启动」写入 `~/Library/LaunchAgents/com.nickkk333.nav.plist`，下次登录时生效；取消勾选会删除该文件。
 - Linux 版不提供托盘（方便作为 systemd / Docker 服务常驻），用 `Ctrl+C`、`systemctl stop` 或 `docker stop` 结束进程。
 
