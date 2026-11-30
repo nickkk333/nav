@@ -43,14 +43,6 @@
             hint="前台首页会作为全屏背景图；留空则使用必应每日壁纸"
           />
         </el-form-item>
-        <el-form-item label="保存必应壁纸">
-          <el-tooltip
-            content="开启后按日期保留每天的必应壁纸（历史只增不删）；关闭后不再保存历史，只保留固定文件名的「每日壁纸」，已有的日期壁纸不会被删除。首页背景始终使用「每日壁纸」"
-            placement="top"
-          >
-            <el-switch v-model="settingForm.saveBingWallpaper" inline-prompt active-text="开" inactive-text="关" />
-          </el-tooltip>
-        </el-form-item>
         <el-form-item label="无图标填充图" prop="defaultLogo">
           <ImageUploader
             v-model="settingForm.defaultLogo"
@@ -81,14 +73,6 @@
             </el-select>
           </el-tooltip>
         </el-form-item>
-        <el-form-item label="便签附件存储目录">
-          <el-tooltip
-            content="便签上传的图片/附件保存目录，必应每日壁纸会保存在该目录下的「每日壁纸」子目录。可填相对路径或绝对路径；留空使用默认目录（普通部署为 ./data/memo-files，飞牛原生安装为共享目录 Nav/memo-files）。修改后已有文件不会自动迁移"
-            placement="top"
-          >
-            <el-input v-model="settingForm.memoFileDir" clearable placeholder="留空使用默认目录" />
-          </el-tooltip>
-        </el-form-item>
         <el-form-item label="卡片持续显示时间">
           <el-tooltip :content="`鼠标移动或滚动后卡片与分类名显示的秒数，可填 ${MIN_CARD_SHOW_DURATION}-${MAX_CARD_SHOW_DURATION}，默认 ${DEFAULT_CARD_SHOW_DURATION} 秒`" placement="top">
             <el-input-number
@@ -98,6 +82,22 @@
               :step="1"
               controls-position="right"
             />
+          </el-tooltip>
+        </el-form-item>
+        <el-form-item label="便签附件存储目录">
+          <el-tooltip
+            content="便签上传的图片/附件保存目录，必应每日壁纸会保存在该目录下的「每日壁纸」子目录。可填相对路径或绝对路径；留空使用默认目录（普通部署为 ./data/memo-files，飞牛原生安装为共享目录 Nav/memo-files）。修改后已有文件不会自动迁移"
+            placement="top"
+          >
+            <el-input v-model="settingForm.memoFileDir" clearable placeholder="留空使用默认目录" />
+          </el-tooltip>
+        </el-form-item>
+        <el-form-item label="保存必应壁纸">
+          <el-tooltip
+            content="开启后按日期保留每天的必应壁纸（历史只增不删）；关闭后不再保存历史，只保留固定文件名的「每日壁纸」，已有的日期壁纸不会被删除。首页背景始终使用「每日壁纸」"
+            placement="top"
+          >
+            <el-switch v-model="settingForm.saveBingWallpaper" inline-prompt active-text="开" inactive-text="关" />
           </el-tooltip>
         </el-form-item>
         <el-form-item label="隐藏管理员后台卡片">
