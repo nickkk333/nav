@@ -19,7 +19,7 @@ type Setting struct {
 	JumpTargetBlank bool `json:"jumpTargetBlank"`
 	// BackgroundImage 首页背景图地址：后台上传返回的 url 或外链地址，留空时前台使用必应每日壁纸作为背景
 	BackgroundImage string `json:"backgroundImage"`
-	// SaveBingWallpaper 是否保留必应每日壁纸历史（默认开启）：
+	// SaveBingWallpaper 是否保留必应每日壁纸历史（默认关闭）：
 	// 开启时每天的壁纸按日期另存一份（历史只增不删）；关闭时只保留固定文件名的「每日壁纸.后缀」，
 	// 下载新壁纸后删除按日期命名的旧图。首页背景始终使用「每日壁纸.后缀」
 	SaveBingWallpaper bool `json:"saveBingWallpaper"`

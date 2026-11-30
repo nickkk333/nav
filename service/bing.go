@@ -275,10 +275,10 @@ func ensureBingWallpaperDailyCopy() {
 	logger.LogInfo("每日壁纸副本已更新: %s", dailyPath)
 }
 
-// BingWallpaperHistoryEnabled 是否保留必应壁纸历史（后台「保存必应壁纸」开关，默认开启）
+// BingWallpaperHistoryEnabled 是否保留必应壁纸历史（后台「保存必应壁纸」开关，默认关闭）
 func BingWallpaperHistoryEnabled() bool {
 	if database.DB == nil {
-		return true
+		return false
 	}
 	return GetSetting().SaveBingWallpaper
 }

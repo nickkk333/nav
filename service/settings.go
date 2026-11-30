@@ -52,8 +52,8 @@ func defaultSetting() types.Setting {
 		DefaultLogo:      "",
 		ColorTheme:       DefaultColorTheme,
 		CardShowDuration: DefaultCardShowDuration,
-		// 默认保留必应壁纸历史（与老版本行为一致）
-		SaveBingWallpaper: true,
+		// 默认不保留必应壁纸历史，只保留固定副本「每日壁纸.后缀」
+		SaveBingWallpaper: false,
 	}
 }
 
@@ -123,8 +123,8 @@ func GetSetting() types.Setting {
 	}
 	// 未设置时使用默认存储目录
 	setting.MemoFileDir = memoFileDir.String
-	// 未设置（老库补列后的 NULL）时按「保留壁纸历史」处理
-	setting.SaveBingWallpaper = true
+	// 未设置（老库补列后的 NULL）时按「不保留壁纸历史」处理
+	setting.SaveBingWallpaper = false
 	if saveBingWallpaper.Valid {
 		setting.SaveBingWallpaper = saveBingWallpaper.Bool
 	}
