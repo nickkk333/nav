@@ -4,7 +4,6 @@ package desktop
 
 import (
 	"fmt"
-	"time"
 
 	"fyne.io/systray"
 
@@ -17,8 +16,6 @@ func Available() bool { return true }
 // Run 在系统托盘 / 菜单栏显示图标，阻塞直到用户选择「退出」。
 // 必须在主 goroutine 上调用：macOS 的菜单栏要求在主线程运行。
 func Run(opts Options) {
-	// 开机自启动时程序可能比桌面 shell 先起来，等它就绪再注册图标，避免整次运行都没有图标
-	waitForShell(30 * time.Second)
 	systray.Run(func() { onReady(opts) }, func() {})
 }
 
