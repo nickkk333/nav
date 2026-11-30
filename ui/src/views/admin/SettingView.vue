@@ -228,6 +228,17 @@ const logoPreviews = computed(() => [
   { label: '512x512', url: settingForm.logo512, size: 120 },
 ])
 
+/** 清除网站 logo 时同步清掉自动生成的 192 / 512 图标，避免预览里残留旧图（提交后后端会删除对应文件） */
+watch(
+  () => settingForm.favicon,
+  (value) => {
+    if (!value) {
+      settingForm.logo192 = ''
+      settingForm.logo512 = ''
+    }
+  }
+)
+
 /** 上传网站 logo 后，用同一张图生成 192 / 512 方形 PNG 再上传，替代原来的两个独立字段 */
 const handleLogoUploaded = async (file: File) => {
   try {
