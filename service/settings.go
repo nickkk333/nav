@@ -145,9 +145,6 @@ func UpdateSetting(data types.Setting) error {
 			return fmt.Errorf("创建每日壁纸目录失败：%w", err)
 		}
 	}
-	// 记录保存前的开关状态：只有「从开切到关」才清理历史壁纸，
-	// 已关闭状态下保存其它设置（改标题、颜色等）不能顺手删掉用户已有的壁纸
-	wasSaveBingWallpaper := GetSetting().SaveBingWallpaper
 	_, err = database.DB.Exec(`
 		UPDATE nav_setting
 		SET favicon = ?, title = ?, govRecord = ?, logo192 = ?, logo512 = ?, hideAdmin = ?, hideGithub = ?, hideMemo = ?, hideCatelogNav = ?, jumpTargetBlank = ?, backgroundImage = ?, defaultLogo = ?, defaultSearchEngine = ?, colorTheme = ?, cardShowDuration = ?, memoFileDir = ?, saveBingWallpaper = ?
@@ -155,14 +152,7 @@ func UpdateSetting(data types.Setting) error {
 		`, data.Favicon, data.Title, data.GovRecord, data.Logo192, data.Logo512,
 		data.HideAdmin, data.HideGithub, data.HideMemo, data.HideCatelogNav, data.JumpTargetBlank, data.BackgroundImage, data.DefaultLogo,
 		data.DefaultSearchEngine, data.ColorTheme, data.CardShowDuration, data.MemoFileDir, data.SaveBingWallpaper)
-	if err != nil {
-		return err
-	}
-	// 把「保存必应壁纸」从开切到关时立即清掉按日期命名的历史壁纸，只留下固定文件名的「每日壁纸」
-	if wasSaveBingWallpaper && !data.SaveBingWallpaper {
-		removeBingWallpaperHistory()
-	}
-	return nil
+	return err
 }
 
 // normalizeStorageDir 校验并规范化存储目录：
