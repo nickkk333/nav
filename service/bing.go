@@ -70,7 +70,7 @@ func bingWallpaperFileName(title string) string {
 
 // DownloadBingWallpaper 下载必应每日壁纸到壁纸存储目录，并更新固定文件「每日壁纸.后缀」
 // （前台首页固定读取它）。开启「保存必应壁纸」时另存一份按日期命名的历史壁纸；
-// 关闭时只保留固定副本，下载成功后删除已有的按日期命名的图片。
+// 关闭时只写固定副本，不新增日期壁纸，也不会删除已有历史（删除只发生在后台把开关从开切到关时）。
 // 当天已经下载过、或距离上次失败尝试过近时直接跳过；下载失败只记录日志，不影响服务启动
 func DownloadBingWallpaper() {
 	bingWallpaperMu.Lock()
@@ -79,10 +79,6 @@ func DownloadBingWallpaper() {
 	if BingWallpaperDownloadedToday() {
 		// 升级后首次启动时，历史壁纸可能还没有固定文件名的副本，这里补一份
 		ensureBingWallpaperDailyCopy()
-		if !keepHistory {
-			// 本次启动前关掉了「保存必应壁纸」，补做一次清理
-			removeBingWallpaperHistory()
-		}
 		logger.LogInfo("必应每日壁纸今天已经下载过，跳过下载")
 		return
 	}
@@ -119,8 +115,22 @@ func DownloadBingWallpaper() {
 // saveBingWallpaper 保存下载到的壁纸，返回固定副本的路径：
 //   - 始终把最新图片写成「每日壁纸.扩展名」，并记录标题 / 日期等元数据（前台首页与标题都依赖它）；
 //   - keepHistory 为 true 时另存一份按日期命名的历史壁纸；
-//   - keepHistory 为 false 时删除所有按日期命名的图片，目录里只留固定副本。
+//   - keepHistory 为 false 时只写固定副本，不新增日期壁纸，已有的历史壁纸保持不动
+//     （自动清理会让升级后默认关闭的用户丢掉旧壁纸，所以只在后台把开关切到关时清理）。
 func saveBingWallpaper(data []byte, ext, title string, keepHistory bool) (string, error) {
+	dir := BingWallpaperDir()
+	utils.PathExistsOrCreate(dir)
+	// 先写按日期的历史壁纸（如果开启），最后写固定副本：
+	// 固定副本的修改时间最新，启动时的 ensureBingWallpaperDailyCopy 就不会每次都重写一遍
+	if keepHistory {
+		name := filepath.Join(dir, bingWallpaperFileName(title)+ext)
+		if err := os.WriteFile(name, data, 0o644); err != nil {
+			// 固定副本还没写，历史壁纸存不下时只记录日志，不影响前台背景
+			logger.LogError("保存必应壁纸历史失败: %s", err)
+		} else {
+			logger.LogInfo("必应壁纸历史已保存: %s", name)
+		}
+	}
 	dailyPath, err := saveBingWallpaperDailyCopy(data, ext)
 	if err != nil {
 		return "", err
@@ -129,21 +139,11 @@ func saveBingWallpaper(data []byte, ext, title string, keepHistory bool) (string
 		// 元数据只影响搜索框的壁纸描述，写失败不影响壁纸本身
 		logger.LogError("保存必应壁纸信息失败: %s", err)
 	}
-	if !keepHistory {
-		removeBingWallpaperHistory()
-		return dailyPath, nil
-	}
-	name := bingWallpaperFileName(title) + ext
-	if err := os.WriteFile(filepath.Join(BingWallpaperDir(), name), data, 0o644); err != nil {
-		// 固定副本已经写好，历史壁纸存不下时只记录日志，不影响前台背景
-		logger.LogError("保存必应壁纸历史失败: %s", err)
-		return dailyPath, nil
-	}
-	logger.LogInfo("必应壁纸历史已保存: %s", filepath.Join(BingWallpaperDir(), name))
 	return dailyPath, nil
 }
 
-// removeBingWallpaperHistory 删除所有按日期命名的必应壁纸历史，只保留固定副本「每日壁纸.后缀」
+// removeBingWallpaperHistory 删除所有按日期命名的必应壁纸历史，只保留固定副本「每日壁纸.后缀」。
+// 只在后台把「保存必应壁纸」从开切到关时调用：启动与下载流程不清理已有壁纸，避免升级后默认关闭时误删。
 func removeBingWallpaperHistory() {
 	removed := 0
 	for _, path := range bingWallpaperFiles() {
@@ -429,14 +429,11 @@ func bingWallpaperFiles() []string {
 
 // EnsureBingWallpaper 供进程启动与前台「每天首次访问」时调用：
 // 本地已经有壁纸图片就直接跳过（只保留最省的一次下载），并把最新历史壁纸同步成固定副本；
-// 关闭「保存必应壁纸」时同时清掉历史壁纸；本地还没有任何壁纸时才发起下载。
+// 本地还没有任何壁纸时才发起下载。关闭「保存必应壁纸」不影响已有文件，只是不再新增日期壁纸。
 // 下载失败只记录日志，不影响页面返回
 func EnsureBingWallpaper() {
 	if _, ok := GetBingWallpaperPath(); ok {
 		ensureBingWallpaperDailyCopy()
-		if !BingWallpaperHistoryEnabled() {
-			removeBingWallpaperHistory()
-		}
 		return
 	}
 	DownloadBingWallpaper()

@@ -20,8 +20,9 @@ type Setting struct {
 	// BackgroundImage 首页背景图地址：后台上传返回的 url 或外链地址，留空时前台使用必应每日壁纸作为背景
 	BackgroundImage string `json:"backgroundImage"`
 	// SaveBingWallpaper 是否保留必应每日壁纸历史（默认关闭）：
-	// 开启时每天的壁纸按日期另存一份（历史只增不删）；关闭时只保留固定文件名的「每日壁纸.后缀」，
-	// 下载新壁纸后删除按日期命名的旧图。首页背景始终使用「每日壁纸.后缀」
+	// 开启时每天的壁纸按日期另存一份（历史只增不删）；关闭时只写固定文件名的「每日壁纸.后缀」，
+	// 不新增日期壁纸，已有历史不会被自动清理（只有把开关从开切到关时清理一次）。
+	// 首页背景始终使用「每日壁纸.后缀」
 	SaveBingWallpaper bool `json:"saveBingWallpaper"`
 	// DefaultLogo 默认图标地址：后台上传返回的 url 或外链地址，相当于替换内置的 default.png
 	// 工具/搜索引擎没有自己的图标时前台显示它，留空时前台用名称首字符占位

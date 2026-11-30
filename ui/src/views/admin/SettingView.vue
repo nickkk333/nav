@@ -45,7 +45,7 @@
         </el-form-item>
         <el-form-item label="保存必应壁纸">
           <el-tooltip
-            content="开启后按日期保留每天的必应壁纸（历史只增不删）；关闭后只保留固定文件名的「每日壁纸」，下载新壁纸时删除按日期命名的旧图。首页背景始终使用「每日壁纸」"
+            content="开启后按日期保留每天的必应壁纸（历史只增不删）；关闭后不再保存历史，只保留固定文件名的「每日壁纸」。已有的日期壁纸不会被自动清理，只有把开关从开切到关时会清理一次。首页背景始终使用「每日壁纸」"
             placement="top"
           >
             <el-switch v-model="settingForm.saveBingWallpaper" inline-prompt active-text="开" inactive-text="关" />

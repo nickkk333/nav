@@ -102,15 +102,39 @@ func TestSaveBingWallpaperKeepHistory(t *testing.T) {
 	}
 }
 
-// TestSaveBingWallpaperNoHistory 关闭「保存必应壁纸」：只留固定副本，历史壁纸被删除，
-// 标题改为从元数据读取
+// TestEnsureBingWallpaperKeepsHistoryWhenDisabled 开关关闭状态下启动/访问不该清理已有日期壁纸，
+// 只把最新的一张同步成固定副本
+func TestEnsureBingWallpaperKeepsHistoryWhenDisabled(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(DefaultBingWallpaperDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	history := filepath.Join(DefaultBingWallpaperDir, BingWallpaperBaseName+"-20261129-旧图.jpg")
+	if err := os.WriteFile(history, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 测试环境没有数据库，BingWallpaperHistoryEnabled 按默认（关闭）处理
+	EnsureBingWallpaper()
+
+	if data, err := os.ReadFile(history); err != nil || string(data) != "old" {
+		t.Fatalf("启动后历史壁纸被删除或改写: %q, err = %v", data, err)
+	}
+	daily := filepath.Join(DefaultBingWallpaperDir, BingWallpaperDailyBaseName+".jpg")
+	if data, err := os.ReadFile(daily); err != nil || string(data) != "old" {
+		t.Fatalf("固定副本内容 = %q, err = %v", data, err)
+	}
+}
+
+// TestSaveBingWallpaperNoHistory 关闭「保存必应壁纸」：只写固定副本，不新增日期壁纸，
+// 已有的历史壁纸保持原样（启动/下载都不清理，只有后台把开关切到关时才会清理）
 func TestSaveBingWallpaperNoHistory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.MkdirAll(DefaultBingWallpaperDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	// 先放一张上次保留下来的历史壁纸
+	// 先放一张之前保留下来的历史壁纸
 	stale := filepath.Join(DefaultBingWallpaperDir, BingWallpaperBaseName+"-20261129-旧图.jpg")
 	if err := os.WriteFile(stale, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
@@ -123,11 +147,11 @@ func TestSaveBingWallpaperNoHistory(t *testing.T) {
 	if data, err := os.ReadFile(dailyPath); err != nil || string(data) != "today" {
 		t.Fatalf("固定副本内容 = %q, err = %v", data, err)
 	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Fatalf("历史壁纸未被删除: %v", err)
+	if data, err := os.ReadFile(stale); err != nil || string(data) != "old" {
+		t.Fatalf("已有历史壁纸被删除或改写: %q, err = %v", data, err)
 	}
-	if history, _ := filepath.Glob(filepath.Join(DefaultBingWallpaperDir, BingWallpaperBaseName+"-*")); len(history) != 0 {
-		t.Fatalf("关闭历史后仍存在 %d 张日期壁纸", len(history))
+	if history, _ := filepath.Glob(filepath.Join(DefaultBingWallpaperDir, BingWallpaperBaseName+"-*")); len(history) != 1 {
+		t.Fatalf("关闭保存后新增了日期壁纸，现有 %d 张", len(history))
 	}
 	// 关掉历史后没有按日期命名的文件可解析，标题只能来自元数据
 	if got := BingWallpaperTitle(); got != "雪山日出" {
