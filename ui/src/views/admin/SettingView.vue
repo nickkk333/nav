@@ -43,6 +43,14 @@
             hint="前台首页会作为全屏背景图；留空则使用必应每日壁纸"
           />
         </el-form-item>
+        <el-form-item label="保存必应壁纸">
+          <el-tooltip
+            content="开启后按日期保留每天的必应壁纸（历史只增不删）；关闭后只保留固定文件名的「每日壁纸」，下载新壁纸时删除按日期命名的旧图。首页背景始终使用「每日壁纸」"
+            placement="top"
+          >
+            <el-switch v-model="settingForm.saveBingWallpaper" inline-prompt active-text="开" inactive-text="关" />
+          </el-tooltip>
+        </el-form-item>
         <el-form-item label="无图标填充图" prop="defaultLogo">
           <ImageUploader
             v-model="settingForm.defaultLogo"
@@ -181,6 +189,7 @@ const defaultSettingForm = () => ({
   hideCatelogNav: false,
   jumpTargetBlank: true,
   backgroundImage: '',
+  saveBingWallpaper: true,
   defaultLogo: '',
   defaultSearchEngine: 0,
   colorTheme: 'auto',

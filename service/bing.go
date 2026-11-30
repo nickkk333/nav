@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nickkk333/nav/database"
 	"github.com/nickkk333/nav/logger"
 	"github.com/nickkk333/nav/utils"
 )
@@ -19,8 +20,11 @@ const (
 	// BingWallpaperBaseName 必应每日壁纸的文件名（不含扩展名，扩展名按下载到的图片格式决定）
 	BingWallpaperBaseName = "必应壁纸"
 	// BingWallpaperDailyBaseName 每日壁纸副本的文件名（不含扩展名）：
-	// 每次下载/更新后都会把最新壁纸复制成「每日壁纸.扩展名」，覆盖旧文件，方便其它程序固定读取同一个路径
+	// 每次下载/更新后都会把最新壁纸写成「每日壁纸.扩展名」，覆盖旧文件，前台首页固定读取它
 	BingWallpaperDailyBaseName = "每日壁纸"
+	// bingWallpaperMetaName 壁纸元数据文件名：记录当天壁纸的标题、日期与扩展名。
+	// 关闭「保存必应壁纸」后目录里只剩固定副本，标题无法再从文件名解析，只能从这里读
+	bingWallpaperMetaName = BingWallpaperDailyBaseName + ".json"
 	// bingWallpaperApi 必应每日壁纸信息接口，返回当天的壁纸信息
 	bingWallpaperApi = "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=1&mkt=zh-CN"
 	// bingWallpaperHost 必应图片的域名前缀（接口返回的图片地址是相对路径）
@@ -64,16 +68,20 @@ func bingWallpaperFileName(title string) string {
 	return name
 }
 
-// DownloadBingWallpaper 下载必应每日壁纸到壁纸存储目录
-// 保存为「必应壁纸-YYYYMMDD-图片描述 + 图片格式后缀」，历史壁纸保留不删；
+// DownloadBingWallpaper 下载必应每日壁纸到壁纸存储目录，并更新固定文件「每日壁纸.后缀」
+// （前台首页固定读取它）。开启「保存必应壁纸」时另存一份按日期命名的历史壁纸；
+// 关闭时只保留固定副本，下载成功后删除已有的按日期命名的图片。
 // 当天已经下载过、或距离上次失败尝试过近时直接跳过；下载失败只记录日志，不影响服务启动
 func DownloadBingWallpaper() {
 	bingWallpaperMu.Lock()
 	defer bingWallpaperMu.Unlock()
+	keepHistory := BingWallpaperHistoryEnabled()
 	if BingWallpaperDownloadedToday() {
 		// 升级后首次启动时，历史壁纸可能还没有固定文件名的副本，这里补一份
-		if path, ok := GetBingWallpaperPath(); ok {
-			ensureBingWallpaperDailyCopy(path)
+		ensureBingWallpaperDailyCopy()
+		if !keepHistory {
+			// 本次启动前关掉了「保存必应壁纸」，补做一次清理
+			removeBingWallpaperHistory()
 		}
 		logger.LogInfo("必应每日壁纸今天已经下载过，跳过下载")
 		return
@@ -82,7 +90,6 @@ func DownloadBingWallpaper() {
 		return
 	}
 	lastBingWallpaperTry = time.Now()
-	dir := BingWallpaperDir()
 
 	info, err := fetchBingWallpaperInfo()
 	if err != nil {
@@ -96,24 +103,60 @@ func DownloadBingWallpaper() {
 			logger.LogError("下载必应每日壁纸失败(%s): %s", url, err)
 			continue
 		}
-		utils.PathExistsOrCreate(dir)
-		name := bingWallpaperFileName(info.Title) + ext
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+		dailyPath, err := saveBingWallpaper(data, ext, info.Title, keepHistory)
+		if err != nil {
 			logger.LogError("保存必应每日壁纸失败: %s", err)
 			return
 		}
-		// 壁纸按日期命名（必应壁纸-YYYYMMDD-描述），历史壁纸一律保留、不做清理
-		logger.LogInfo("必应每日壁纸已保存到本地: %s %s", filepath.Join(dir, name), info.Title)
-		// 同时覆盖一份固定文件名的「每日壁纸.扩展名」，方便其它程序按固定路径读取当天壁纸
-		if dailyPath, err := saveBingWallpaperDailyCopy(data, ext); err != nil {
-			logger.LogError("保存每日壁纸副本失败: %s", err)
-		} else {
-			logger.LogInfo("每日壁纸副本已更新: %s", dailyPath)
-		}
+		logger.LogInfo("必应每日壁纸已更新: %s %s", dailyPath, info.Title)
 		// 下载成功后清空重试计时：这样切换壁纸目录后，下一次请求可以立即在新目录下载，
 		// 而不是被失败重试的 10 分钟间隔挡住
 		lastBingWallpaperTry = time.Time{}
 		return
+	}
+}
+
+// saveBingWallpaper 保存下载到的壁纸，返回固定副本的路径：
+//   - 始终把最新图片写成「每日壁纸.扩展名」，并记录标题 / 日期等元数据（前台首页与标题都依赖它）；
+//   - keepHistory 为 true 时另存一份按日期命名的历史壁纸；
+//   - keepHistory 为 false 时删除所有按日期命名的图片，目录里只留固定副本。
+func saveBingWallpaper(data []byte, ext, title string, keepHistory bool) (string, error) {
+	dailyPath, err := saveBingWallpaperDailyCopy(data, ext)
+	if err != nil {
+		return "", err
+	}
+	if err := writeBingWallpaperMeta(title, ext); err != nil {
+		// 元数据只影响搜索框的壁纸描述，写失败不影响壁纸本身
+		logger.LogError("保存必应壁纸信息失败: %s", err)
+	}
+	if !keepHistory {
+		removeBingWallpaperHistory()
+		return dailyPath, nil
+	}
+	name := bingWallpaperFileName(title) + ext
+	if err := os.WriteFile(filepath.Join(BingWallpaperDir(), name), data, 0o644); err != nil {
+		// 固定副本已经写好，历史壁纸存不下时只记录日志，不影响前台背景
+		logger.LogError("保存必应壁纸历史失败: %s", err)
+		return dailyPath, nil
+	}
+	logger.LogInfo("必应壁纸历史已保存: %s", filepath.Join(BingWallpaperDir(), name))
+	return dailyPath, nil
+}
+
+// removeBingWallpaperHistory 删除所有按日期命名的必应壁纸历史，只保留固定副本「每日壁纸.后缀」
+func removeBingWallpaperHistory() {
+	removed := 0
+	for _, path := range bingWallpaperFiles() {
+		if err := os.Remove(path); err != nil {
+			if !os.IsNotExist(err) {
+				logger.LogError("删除必应壁纸历史失败(%s): %s", path, err)
+			}
+			continue
+		}
+		removed++
+	}
+	if removed > 0 {
+		logger.LogInfo("已删除 %d 张历史必应壁纸（未开启「保存必应壁纸」）", removed)
 	}
 }
 
@@ -152,21 +195,74 @@ func saveBingWallpaperDailyCopy(data []byte, ext string) (string, error) {
 	return path, nil
 }
 
-// ensureBingWallpaperDailyCopy 检查固定文件「每日壁纸.扩展名」是否与最新壁纸一致：
-// 副本不存在、或比最新壁纸旧时才复制，避免前台每次请求壁纸都重复写入整张大图。
-func ensureBingWallpaperDailyCopy(path string) {
-	ext := strings.ToLower(filepath.Ext(path))
-	sourceInfo, err := os.Stat(path)
+// bingWallpaperMeta 记录当天壁纸的元数据：关闭「保存必应壁纸」后目录里没有按日期命名的文件，
+// 标题与下载日期只能从这里读取（文件名为「每日壁纸.json」，与固定副本放在一起）
+type bingWallpaperMeta struct {
+	// Title 必应返回的图片描述（可能为空）
+	Title string `json:"title"`
+	// Date 下载日期，格式 YYYYMMDD
+	Date string `json:"date"`
+	// Ext 图片扩展名（含点），例如 .jpg
+	Ext string `json:"ext"`
+}
+
+// bingWallpaperMetaPath 元数据文件路径
+func bingWallpaperMetaPath() string {
+	return filepath.Join(BingWallpaperDir(), bingWallpaperMetaName)
+}
+
+// writeBingWallpaperMeta 写入当天的壁纸元数据（先写临时文件再原子替换）
+func writeBingWallpaperMeta(title, ext string) error {
+	utils.PathExistsOrCreate(BingWallpaperDir())
+	data, err := json.Marshal(bingWallpaperMeta{
+		Title: title,
+		Date:  time.Now().Format("20060102"),
+		Ext:   ext,
+	})
+	if err != nil {
+		return err
+	}
+	path := bingWallpaperMetaPath()
+	tmp := path + ".tmp"
+	defer os.Remove(tmp)
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// readBingWallpaperMeta 读取壁纸元数据，文件不存在或内容损坏时返回 false
+func readBingWallpaperMeta() (bingWallpaperMeta, bool) {
+	data, err := os.ReadFile(bingWallpaperMetaPath())
+	if err != nil {
+		return bingWallpaperMeta{}, false
+	}
+	var meta bingWallpaperMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return bingWallpaperMeta{}, false
+	}
+	return meta, true
+}
+
+// ensureBingWallpaperDailyCopy 检查固定文件「每日壁纸.扩展名」是否存在且不旧于最新历史壁纸：
+// 副本不存在、或比最新壁纸旧时才复制，避免前台每次请求壁纸都重复写入整张大图
+func ensureBingWallpaperDailyCopy() {
+	source, ok := newestBingWallpaperHistory()
+	if !ok {
+		return
+	}
+	sourceInfo, err := os.Stat(source)
 	if err != nil {
 		return
 	}
+	ext := strings.ToLower(filepath.Ext(source))
 	target := filepath.Join(BingWallpaperDir(), BingWallpaperDailyBaseName+ext)
 	if targetInfo, err := os.Stat(target); err == nil &&
 		!targetInfo.ModTime().Before(sourceInfo.ModTime()) &&
 		targetInfo.Size() == sourceInfo.Size() {
 		return
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(source)
 	if err != nil {
 		logger.LogError("读取必应每日壁纸失败: %s", err)
 		return
@@ -179,9 +275,44 @@ func ensureBingWallpaperDailyCopy(path string) {
 	logger.LogInfo("每日壁纸副本已更新: %s", dailyPath)
 }
 
-// GetBingWallpaperPath 获取本地必应每日壁纸的磁盘路径，文件不存在时返回 false
-// 历史壁纸按日期递增保留，因此这里取日期最新的那一张
+// BingWallpaperHistoryEnabled 是否保留必应壁纸历史（后台「保存必应壁纸」开关，默认开启）
+func BingWallpaperHistoryEnabled() bool {
+	if database.DB == nil {
+		return true
+	}
+	return GetSetting().SaveBingWallpaper
+}
+
+// bingWallpaperDailyCopyPath 固定副本「每日壁纸.后缀」的路径，不存在时返回 false
+func bingWallpaperDailyCopyPath() (string, bool) {
+	matches, err := filepath.Glob(filepath.Join(BingWallpaperDir(), BingWallpaperDailyBaseName+".*"))
+	if err != nil {
+		return "", false
+	}
+	for _, path := range matches {
+		if !allowedUploadExt[strings.ToLower(filepath.Ext(path))] {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		return path, true
+	}
+	return "", false
+}
+
+// GetBingWallpaperPath 获取首页背景使用的壁纸路径：固定副本「每日壁纸.后缀」优先，
+// 副本还没生成时（老版本升级后的第一次启动）回落到最新的历史壁纸；都不存在时返回 false
 func GetBingWallpaperPath() (string, bool) {
+	if path, ok := bingWallpaperDailyCopyPath(); ok {
+		return path, true
+	}
+	return newestBingWallpaperHistory()
+}
+
+// newestBingWallpaperHistory 取日期最新的历史壁纸（必应壁纸-YYYYMMDD-描述.后缀），没有时返回 false
+func newestBingWallpaperHistory() (string, bool) {
 	files := bingWallpaperFiles()
 	if len(files) == 0 {
 		return "", false
@@ -197,11 +328,15 @@ func GetBingWallpaperPath() (string, bool) {
 	return newest, true
 }
 
-// BingWallpaperTitle 从当前壁纸文件名解析图片描述，供前台搜索框 placeholder 显示
-// 命名规则：必应壁纸-YYYYMMDD-图片描述.后缀（见 bingWallpaperFileName）
+// BingWallpaperTitle 当前壁纸的图片描述，供前台搜索框 placeholder 显示
+// 优先读元数据（关闭「保存必应壁纸」后没有按日期命名的文件可解析）；
+// 老版本没有元数据时从最新历史壁纸的文件名解析：必应壁纸-YYYYMMDD-图片描述.后缀；
 // 没有描述、或还是旧命名（必应壁纸.后缀）时返回空字符串
 func BingWallpaperTitle() string {
-	path, ok := GetBingWallpaperPath()
+	if meta, ok := readBingWallpaperMeta(); ok && meta.Title != "" {
+		return meta.Title
+	}
+	path, ok := newestBingWallpaperHistory()
 	if !ok {
 		return ""
 	}
@@ -243,19 +378,23 @@ func isASCIIDigits(s string) bool {
 	return len(s) > 0
 }
 
-// BingWallpaperDownloadedToday 判断必应每日壁纸是否已经下载过（每天只需要下载一次）
+// BingWallpaperDownloadedToday 判断必应每日壁纸是否已经下载过（每天只需要下载一次）：
+// 优先用元数据里的下载日期（关闭「保存必应壁纸」时唯一可靠的信息），
+// 老版本没有元数据时回落到最新历史壁纸的日期
 func BingWallpaperDownloadedToday() bool {
-	path, ok := GetBingWallpaperPath()
+	today := time.Now().Format("20060102")
+	if meta, ok := readBingWallpaperMeta(); ok && meta.Date != "" {
+		return meta.Date == today
+	}
+	path, ok := newestBingWallpaperHistory()
 	if !ok {
 		return false
 	}
-	info, err := os.Stat(path)
-	if err != nil {
+	date := bingWallpaperDateOf(path)
+	if date.IsZero() {
 		return false
 	}
-	year, month, day := info.ModTime().Date()
-	nowYear, nowMonth, nowDay := time.Now().Date()
-	return year == nowYear && month == nowMonth && day == nowDay
+	return date.Format("20060102") == today
 }
 
 // bingWallpaperFiles 列出壁纸存储目录下所有必应壁纸文件
@@ -289,12 +428,15 @@ func bingWallpaperFiles() []string {
 }
 
 // EnsureBingWallpaper 供进程启动与前台「每天首次访问」时调用：
-// 本地已经有壁纸图片就直接跳过（只保留最省的一次下载），
-// 同时确保固定文件名的「每日壁纸.扩展名」副本存在且是最新的；
-// 本地还没有任何壁纸时才发起下载。下载失败只记录日志，不影响页面返回
+// 本地已经有壁纸图片就直接跳过（只保留最省的一次下载），并把最新历史壁纸同步成固定副本；
+// 关闭「保存必应壁纸」时同时清掉历史壁纸；本地还没有任何壁纸时才发起下载。
+// 下载失败只记录日志，不影响页面返回
 func EnsureBingWallpaper() {
-	if path, ok := GetBingWallpaperPath(); ok {
-		ensureBingWallpaperDailyCopy(path)
+	if _, ok := GetBingWallpaperPath(); ok {
+		ensureBingWallpaperDailyCopy()
+		if !BingWallpaperHistoryEnabled() {
+			removeBingWallpaperHistory()
+		}
 		return
 	}
 	DownloadBingWallpaper()

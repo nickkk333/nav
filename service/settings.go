@@ -52,6 +52,8 @@ func defaultSetting() types.Setting {
 		DefaultLogo:      "",
 		ColorTheme:       DefaultColorTheme,
 		CardShowDuration: DefaultCardShowDuration,
+		// 默认保留必应壁纸历史（与老版本行为一致）
+		SaveBingWallpaper: true,
 	}
 }
 
@@ -63,7 +65,7 @@ func GetSetting() types.Setting {
 		return setting
 	}
 	row := database.DB.QueryRow(`
-		SELECT id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, backgroundImage, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, memoFileDir
+		SELECT id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, backgroundImage, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, memoFileDir, saveBingWallpaper
 		FROM nav_setting
 		ORDER BY id ASC
 		LIMIT 1;
@@ -80,10 +82,11 @@ func GetSetting() types.Setting {
 		colorTheme          sql.NullString
 		cardShowDuration    sql.NullInt64
 		memoFileDir         sql.NullString
+		saveBingWallpaper   sql.NullBool
 	)
 	err := row.Scan(&setting.Id, &setting.Favicon, &setting.Title, &setting.GovRecord, &setting.Logo192, &setting.Logo512,
 		&hideAdmin, &hideGithub, &hideMemo, &hideCatelogNav, &jumpTargetBlank, &backgroundImage, &defaultLogo, &defaultSearchEngine,
-		&colorTheme, &cardShowDuration, &memoFileDir)
+		&colorTheme, &cardShowDuration, &memoFileDir, &saveBingWallpaper)
 	if err != nil {
 		logger.LogError("获取配置失败: %s", err)
 		return setting
@@ -120,6 +123,11 @@ func GetSetting() types.Setting {
 	}
 	// 未设置时使用默认存储目录
 	setting.MemoFileDir = memoFileDir.String
+	// 未设置（老库补列后的 NULL）时按「保留壁纸历史」处理
+	setting.SaveBingWallpaper = true
+	if saveBingWallpaper.Valid {
+		setting.SaveBingWallpaper = saveBingWallpaper.Bool
+	}
 	return setting
 }
 
@@ -139,12 +147,19 @@ func UpdateSetting(data types.Setting) error {
 	}
 	_, err = database.DB.Exec(`
 		UPDATE nav_setting
-		SET favicon = ?, title = ?, govRecord = ?, logo192 = ?, logo512 = ?, hideAdmin = ?, hideGithub = ?, hideMemo = ?, hideCatelogNav = ?, jumpTargetBlank = ?, backgroundImage = ?, defaultLogo = ?, defaultSearchEngine = ?, colorTheme = ?, cardShowDuration = ?, memoFileDir = ?
+		SET favicon = ?, title = ?, govRecord = ?, logo192 = ?, logo512 = ?, hideAdmin = ?, hideGithub = ?, hideMemo = ?, hideCatelogNav = ?, jumpTargetBlank = ?, backgroundImage = ?, defaultLogo = ?, defaultSearchEngine = ?, colorTheme = ?, cardShowDuration = ?, memoFileDir = ?, saveBingWallpaper = ?
 		WHERE id = (SELECT id FROM nav_setting ORDER BY id ASC LIMIT 1);
 		`, data.Favicon, data.Title, data.GovRecord, data.Logo192, data.Logo512,
 		data.HideAdmin, data.HideGithub, data.HideMemo, data.HideCatelogNav, data.JumpTargetBlank, data.BackgroundImage, data.DefaultLogo,
-		data.DefaultSearchEngine, data.ColorTheme, data.CardShowDuration, data.MemoFileDir)
-	return err
+		data.DefaultSearchEngine, data.ColorTheme, data.CardShowDuration, data.MemoFileDir, data.SaveBingWallpaper)
+	if err != nil {
+		return err
+	}
+	// 关闭「保存必应壁纸」后立即清掉按日期命名的历史壁纸，只留下固定文件名的「每日壁纸」
+	if !data.SaveBingWallpaper {
+		removeBingWallpaperHistory()
+	}
+	return nil
 }
 
 // normalizeStorageDir 校验并规范化存储目录：

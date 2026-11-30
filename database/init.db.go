@@ -79,7 +79,8 @@ func InitDB() {
 		defaultSearchEngine INTEGER,
 		colorTheme TEXT DEFAULT 'auto',
 		cardShowDuration INTEGER DEFAULT 5,
-		memoFileDir TEXT
+		memoFileDir TEXT,
+		saveBingWallpaper BOOLEAN DEFAULT 1
 	);
 	`
 	_, err = DB.Exec(sql_create_table)
@@ -138,6 +139,12 @@ func InitDB() {
 	// 必应每日壁纸固定保存在该目录下的「每日壁纸」子目录，不再单独配置
 	if !columnExists("nav_setting", "memoFileDir") {
 		DB.Exec(`ALTER TABLE nav_setting ADD COLUMN memoFileDir TEXT;`)
+	}
+	// 设置表表结构升级-20261130【是否保留必应每日壁纸历史】
+	// 默认开启（老库补列后为 NULL，读取时按开启处理）：每天的壁纸按日期另存一份；
+	// 关闭时只保留固定文件名的「每日壁纸.后缀」，下载新壁纸后删除按日期命名的旧图
+	if !columnExists("nav_setting", "saveBingWallpaper") {
+		DB.Exec(`ALTER TABLE nav_setting ADD COLUMN saveBingWallpaper BOOLEAN DEFAULT 1;`)
 	}
 	// 旧版曾单独配置壁纸目录（bingWallpaperDir 列），现已固定为便签附件目录下的「每日壁纸」：
 	// 该列不再读写，保留在旧数据库中不影响使用
@@ -367,9 +374,9 @@ func InitDB() {
 	}
 	if !rows.Next() {
 		if _, err = DB.Exec(`
-			INSERT INTO nav_setting (favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-			`, "favicon.ico", "Nav", "", "logo192.png", "logo512.png", false, false, false, false, true); err != nil {
+			INSERT INTO nav_setting (favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, saveBingWallpaper)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+			`, "favicon.ico", "Nav", "", "logo192.png", "logo512.png", false, false, false, false, true, true); err != nil {
 			utils.CheckErr(err)
 		}
 	}
