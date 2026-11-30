@@ -228,21 +228,22 @@ const siteConfigForm = reactive({
   cardsPerRow: DEFAULT_CARDS_PER_ROW,
 })
 
-/** 网站 logo 的右侧预览：favicon 用原图，192 / 512 用上传后自动生成的方形 PNG */
+/** 网站 logo 的右侧预览：favicon 用原图，192 / 512 用上传后自动生成的方形 PNG；
+ *  字段为空（被清除）时显示内置默认图标，与前台实际回落的图标一致 */
 const logoPreviews = computed(() => [
-  { label: 'favicon.ico', url: settingForm.favicon, size: 32 },
-  { label: '192x192', url: settingForm.logo192, size: 80 },
-  { label: '512x512', url: settingForm.logo512, size: 120 },
+  { label: 'favicon.ico', url: settingForm.favicon || DEFAULT_LOGO_IMAGES.favicon, size: 32 },
+  { label: '192x192', url: settingForm.logo192 || DEFAULT_LOGO_IMAGES.logo192, size: 80 },
+  { label: '512x512', url: settingForm.logo512 || DEFAULT_LOGO_IMAGES.logo512, size: 120 },
 ])
 
-/** 清除网站 logo（点「清除」或清空输入框）时回落到默认图标，连同 192 / 512 预览一起恢复 */
+/** 清除网站 logo（点「清除」或清空输入框）时把三个字段一起清空：输入框保持为空，
+ *  预览回落到内置默认图标，保存后前后端也按默认图标处理 */
 watch(
   () => settingForm.favicon,
   (value) => {
     if (!value) {
-      settingForm.favicon = DEFAULT_LOGO_IMAGES.favicon
-      settingForm.logo192 = DEFAULT_LOGO_IMAGES.logo192
-      settingForm.logo512 = DEFAULT_LOGO_IMAGES.logo512
+      settingForm.logo192 = ''
+      settingForm.logo512 = ''
     }
   }
 )
