@@ -28,7 +28,7 @@
           <ImageUploader
             v-model="settingForm.favicon"
             variant="card"
-            placeholder="请输入网站 logo"
+            placeholder="请输入在线图片网址"
             accept=".png,.svg,.ico"
             :previews="logoPreviews"
             hint="上传一张图片即可，右侧 192x192 / 512x512 图标会自动生成；支持 png / svg / ico，大小不超过 5MB"
@@ -177,12 +177,19 @@ const themeOptions = [
   { label: '深色', value: 'dark' },
 ]
 
-const defaultSettingForm = () => ({
+/** 网站 logo 的默认图标（内置在 public/ 下）：清除 logo 或清空输入框时回落到这三个 */
+const DEFAULT_LOGO_IMAGES = {
   favicon: 'favicon.ico',
-  title: 'Nav',
-  govRecord: '',
   logo192: 'logo192.png',
   logo512: 'logo512.png',
+}
+
+const defaultSettingForm = () => ({
+  favicon: DEFAULT_LOGO_IMAGES.favicon,
+  title: 'Nav',
+  govRecord: '',
+  logo192: DEFAULT_LOGO_IMAGES.logo192,
+  logo512: DEFAULT_LOGO_IMAGES.logo512,
   hideAdmin: false,
   hideGithub: false,
   hideMemo: false,
@@ -228,13 +235,14 @@ const logoPreviews = computed(() => [
   { label: '512x512', url: settingForm.logo512, size: 120 },
 ])
 
-/** 清除网站 logo 时同步清掉自动生成的 192 / 512 图标，避免预览里残留旧图（提交后后端会删除对应文件） */
+/** 清除网站 logo（点「清除」或清空输入框）时回落到默认图标，连同 192 / 512 预览一起恢复 */
 watch(
   () => settingForm.favicon,
   (value) => {
     if (!value) {
-      settingForm.logo192 = ''
-      settingForm.logo512 = ''
+      settingForm.favicon = DEFAULT_LOGO_IMAGES.favicon
+      settingForm.logo192 = DEFAULT_LOGO_IMAGES.logo192
+      settingForm.logo512 = DEFAULT_LOGO_IMAGES.logo512
     }
   }
 )
@@ -259,7 +267,6 @@ const userRules: FormRules = {
 }
 
 const settingRules: FormRules = {
-  favicon: [{ required: true, message: '请输入网站 logo 链接', trigger: 'blur' }],
   title: [{ required: true, message: '请输入网站 title', trigger: 'blur' }],
   jumpTargetBlank: [{ required: true, message: '这是必填项', trigger: 'change' }],
 }
