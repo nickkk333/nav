@@ -3,8 +3,9 @@
 #   1. 从 .nvmrc 读取统一的 Node 版本，构建 Vue3 前端（产物 ./public）
 #   2. GoReleaser 构建单文件程序：Windows / Linux 交叉编译，macOS 原生编译（系统托盘依赖 cgo）
 #   3. Windows：用 NSIS 把便携版打成安装包（当前用户安装，注册到「设置 → 应用」）
-#   4. Docker：多架构镜像推送 GHCR，并把 amd64、arm64 离线镜像包上传 Release
-#   5. 飞牛OS：按 fnOS .fpk 规范打包（原生安装，不使用 Docker）并上传 Release
+#   4. macOS：darwin 两个架构合成通用二进制，打成 Nav.app + DMG（拖进「应用程序」即安装）
+#   5. Docker：多架构镜像推送 GHCR，并把 amd64、arm64 离线镜像包上传 Release
+#   6. 飞牛OS：按 fnOS .fpk 规范打包（原生安装，不使用 Docker）并上传 Release
 # ============================================================
 name: Release
 
@@ -128,6 +129,39 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           files: nav_*_windows_amd64_setup.exe
+
+  # ---------------------------------------------------------- macOS 安装包（.app + DMG）
+  # 把 darwin 两个架构的二进制 lipo 成通用二进制，打成 Nav.app 放进 DMG（拖进「应用程序」即安装），
+  # 脚本见 packaging/macos/make-app.sh
+  macos-installer:
+    name: macOS DMG
+    runs-on: macos-latest
+    needs: binaries
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download darwin binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --pattern "nav_*_darwin_*.tar.gz" --dir pkgs
+          mkdir -p pkgs/amd64 pkgs/arm64
+          tar -xzf pkgs/nav_*_darwin_amd64.tar.gz -C pkgs/amd64
+          tar -xzf pkgs/nav_*_darwin_arm64.tar.gz -C pkgs/arm64
+          chmod +x pkgs/amd64/nav pkgs/arm64/nav
+
+      - name: Build DMG
+        run: |
+          set -euo pipefail
+          bash packaging/macos/make-app.sh "${GITHUB_REF_NAME#v}" out pkgs/amd64/nav pkgs/arm64/nav
+
+      - name: Upload DMG to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: out/*.dmg
 
   # ---------------------------------------------------------- Docker 多架构镜像
   docker:

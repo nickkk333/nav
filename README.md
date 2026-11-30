@@ -86,6 +86,7 @@
 ├── desktop/             # Windows / macOS 系统托盘与开机自启动
 ├── packaging/fnos-app/  # 飞牛OS（FnOS）.fpk 打包脚本（原生安装）
 ├── packaging/windows/   # Windows 安装包（NSIS）脚本
+├── packaging/macos/     # macOS 安装包（Nav.app + DMG）脚本
 ├── images/              # README 预览截图
 ├── Makefile             # 常用构建命令
 ├── Dockerfile           # 多阶段构建（前端 -> 后端 -> 运行镜像）
@@ -162,9 +163,9 @@ docker build --build-arg GOPROXY=https://goproxy.cn,direct -t nav:latest .
 
 ## 数据目录与备份
 
-所有运行时数据都保存在数据目录下，默认是可执行文件所在目录的 `data/`（Docker 部署时对应 `/app/data`，挂载该目录即可持久化）；可用环境变量 `NAV_DATA_DIR` 指定内部数据目录、`NAV_FILES_DIR` 指定便签附件与壁纸的根目录（飞牛OS 原生安装默认使用共享目录）：
+所有运行时数据都保存在数据目录下，默认是可执行文件所在目录的 `data/`（Docker 部署时对应 `/app/data`，挂载该目录即可持久化；macOS 用 DMG 安装时是 `~/Library/Application Support/Nav/data`）；可用环境变量 `NAV_DATA_DIR` 指定内部数据目录、`NAV_FILES_DIR` 指定便签附件与壁纸的根目录（飞牛OS 原生安装默认使用共享目录）：
 
-内部数据（`NAV_DATA_DIR`，默认是可执行文件旁的 `data/`）：
+内部数据（`NAV_DATA_DIR`，默认是可执行文件旁的 `data/`；macOS 从 `Nav.app` 启动时是 `~/Library/Application Support/Nav/data`）：
 
 ```
 data/
@@ -236,8 +237,9 @@ data/
 | --- | --- |
 | `nav_<版本>_windows_amd64_setup.exe` | Windows 安装包（NSIS）：装到当前用户目录，注册到「设置 → 应用」，带开始菜单快捷方式与开机自启动选项 |
 | `nav_<版本>_windows_amd64.zip` | Windows amd64 便携版（解压即用，不写注册表） |
+| `nav_<版本>_darwin_universal.dmg` | macOS 安装包（DMG）：内含 `Nav.app`（Intel + Apple Silicon 通用二进制），拖进「应用程序」即安装 |
 | `nav_<版本>_linux_amd64.tar.gz` | Linux amd64 静态二进制（另有 arm64 / arm 版本） |
-| `nav_<版本>_darwin_amd64.tar.gz` | macOS amd64 / arm64 单文件可执行程序 |
+| `nav_<版本>_darwin_amd64.tar.gz` | macOS amd64 / arm64 单文件可执行程序（便携版） |
 | `nav-docker-amd64.tar.gz` | Docker 离线镜像包，`gunzip -c ... \| docker load` 后即可运行（另有 arm64 版） |
 | `nav-fnos-amd64.fpk` | 飞牛OS（FnOS）amd64 安装包，可在应用中心「手动安装」导入（原生安装，不使用 Docker） |
 | `checksums.txt` | 上述二进制包的校验值 |
@@ -263,6 +265,17 @@ data/
 **便携版**：下载 `nav_<版本>_windows_amd64.zip`，解压后双击 `nav.exe`。不写注册表、不会出现在「安装的应用」里，数据保存在 `nav.exe` 旁边的 `data`；开机自启动直接勾选托盘菜单里的开关。
 
 > 两种方式用的是同一套托盘菜单与开机自启动逻辑（写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Nav` 值）。
+
+### macOS
+
+**安装包（推荐）**：下载 `nav_<版本>_darwin_universal.dmg`，打开后把 `Nav` 拖到右侧的「应用程序」文件夹，即完成安装（同时支持 Intel 与 Apple Silicon）。
+
+- 首次打开：程序没有 Apple 开发者证书（ad-hoc 签名），双击会提示「无法验证开发者」。在访达里右键 `Nav` → 「打开」并确认，或到「系统设置 → 隐私与安全性」点「仍要打开」，之后就能正常双击启动。
+- 启动后只在菜单栏显示图标（不占 Dock），右键菜单可打开管理页面、开关开机自启动、退出。
+- 数据保存在 `~/Library/Application Support/Nav/data`（不写进应用包内，覆盖安装或删除 `Nav.app` 都不会丢数据）。
+- 升级时把新 DMG 里的 `Nav` 拖进「应用程序」替换旧版即可；卸载先在菜单栏退出，再把 `Nav` 从「应用程序」删除（数据目录会保留，需要彻底清理时手动删除 `~/Library/Application Support/Nav`）。
+
+**便携版**：下载 `nav_<版本>_darwin_arm64.tar.gz`（或 `darwin_amd64`）、解压后直接运行 `nav`，数据保存在 `nav` 旁边的 `data/`。这种方式没有 `.app` 包装，访达里的应用图标与「只显示菜单栏」的设置不会生效。
 
 ### Docker
 

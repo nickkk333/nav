@@ -194,10 +194,14 @@ func GetMIME(suffix string) string {
 // DataDir 返回应用内部数据目录（数据库、图片、图标缓存、自动备份）：
 // 默认是可执行文件所在目录下的 data，设置环境变量 NAV_DATA_DIR 可覆盖（飞牛OS 原生安装时指向应用私有数据目录）。
 // 不能用相对当前工作目录的 "./data"：Windows 启动项拉起进程时工作目录是 C:\Windows\System32，
-// 在那里建不了数据库，双击能开、开机自启动却起不来
+// 在那里建不了数据库，双击能开、开机自启动却起不来。
+// macOS 从 .app 包（DMG 安装版）启动时改用 ~/Library/Application Support/Nav/data，不往只读的应用包里写
 func DataDir() string {
 	if dir := strings.TrimSpace(os.Getenv("NAV_DATA_DIR")); dir != "" {
 		return filepath.Clean(dir)
+	}
+	if dir := bundleDataDir(); dir != "" {
+		return dir
 	}
 	if dir := exeDir(); dir != "" {
 		return filepath.Join(dir, "data")
