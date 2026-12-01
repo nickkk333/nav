@@ -15,13 +15,14 @@ http.interceptors.request.use((config) => {
   return config
 })
 
-// 响应拦截器：登录失效时回到登录页
+// 响应拦截器：仅在后台页面登录失效时回到登录页
+// 前台根路径（主页）即使有接口返回 401 也留在原地，不跳登录页
 http.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error?.response?.status === 401) {
       window.localStorage.removeItem('_token')
-      if (window.location.pathname !== '/login') {
+      if (window.location.pathname.startsWith('/admin')) {
         window.location.href = '/login'
       }
     }
@@ -83,8 +84,13 @@ export const fetchBingWallpaperTitle = async (): Promise<string> => {
   }
 }
 
-export const login = async (name: string, password: string): Promise<ApiResult<{ user: User; token: string }>> => {
-  const { data } = await http.post<ApiResult<{ user: User; token: string }>>('/login', { name, password })
+/** 登录：remember 为 true 时后端签发 7 天有效的 token（自动登录），否则 1 天 */
+export const login = async (
+  name: string,
+  password: string,
+  remember = false
+): Promise<ApiResult<{ user: User; token: string }>> => {
+  const { data } = await http.post<ApiResult<{ user: User; token: string }>>('/login', { name, password, remember })
   return data
 }
 

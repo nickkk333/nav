@@ -17,9 +17,13 @@
             @keyup.enter="handleSubmit"
           />
         </el-form-item>
+        <div class="login-options">
+          <el-checkbox v-model="form.remember">自动登录（7 天免登录）</el-checkbox>
+        </div>
         <el-button class="login-button" type="primary" size="large" :loading="loading" @click="handleSubmit">
           登录
         </el-button>
+        <el-button class="login-back" link @click="goHome">返回主页</el-button>
       </el-form>
     </el-card>
     <!-- <div class="github-link">
@@ -52,11 +56,16 @@ const loading = ref(false)
 const form = reactive({
   name: '',
   password: '',
+  remember: false,
 })
 
 const rules: FormRules = {
   name: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+}
+
+const goHome = () => {
+  router.replace('/')
 }
 
 const handleSubmit = async () => {
@@ -69,7 +78,7 @@ const handleSubmit = async () => {
   }
   loading.value = true
   try {
-    const res = await login(form.name, form.password)
+    const res = await login(form.name, form.password, form.remember)
     if (res.success && res.data?.token) {
       localStorage.setItem('_token', res.data.token)
       ElMessage.success('登录成功')

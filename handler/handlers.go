@@ -456,7 +456,7 @@ func LoginHandler(c *gin.Context) {
 		service.UpgradePasswordHash(user.Id, data.Password)
 	}
 	// 生成 token
-	token, err := utils.SignJWT(user)
+	token, err := utils.SignJWT(user, data.Remember)
 	utils.CheckErr(err)
 
 	c.JSON(200, gin.H{

@@ -866,6 +866,31 @@ body.card-dragging .content.cards .card-box.card-editable {
   margin-top: 8px;
 }
 
+.login-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -6px 0 6px;
+}
+
+.login-options .el-checkbox {
+  height: auto;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.login-back {
+  width: 100%;
+  margin-top: 12px;
+  margin-left: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.login-back:hover {
+  color: var(--el-color-primary);
+}
+
 .github-link {
   margin-top: 20px;
   color: var(--text-secondary);

@@ -13,6 +13,8 @@ type UpdateUserDto struct {
 type LoginDto struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
+	// Remember 勾选「自动登录」时为 true，token 有效期 7 天；否则 1 天
+	Remember bool `json:"remember"`
 }
 type AddTokenDto struct {
 	Name string `json:"name"`
