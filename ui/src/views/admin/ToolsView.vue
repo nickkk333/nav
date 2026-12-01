@@ -303,7 +303,8 @@ import {
   fetchUpdateTool,
   fetchUpdateToolsSort,
   fetchUploadToolLogo,
-  resolveError,
+  showApiError,
+  showApiWarning,
 } from '../../api'
 import { useAdminStore } from '../../stores/admin'
 import { useTableColumnsStore } from '../../stores/tableColumns'
@@ -462,7 +463,7 @@ const loadData = async (force = false) => {
   try {
     await adminStore.load(force)
   } catch (error) {
-    ElMessage.error(resolveError(error, '加载数据失败'))
+    showApiError(error, '加载数据失败')
   }
 }
 
@@ -501,7 +502,7 @@ const persistSort = async (movedId: number, targetId: number) => {
     await fetchUpdateToolsSort(updates)
     ElMessage({ message: '排序已更新', type: 'success', grouping: true, duration: 1200 })
   } catch (error) {
-    ElMessage.error(resolveError(error, '排序更新失败'))
+    showApiError(error, '排序更新失败')
     // 失败时以服务端数据为准
     await reload()
   }
@@ -628,7 +629,7 @@ const saveRow = async (row: Tool) => {
       await reload()
     }
   } catch (error) {
-    ElMessage.warning(resolveError(error, '更新失败'))
+    showApiWarning(error, '更新失败')
   } finally {
     savingMap[row.id] = false
   }
@@ -668,7 +669,7 @@ const handleUploadLogo = async (row: Tool, file: UploadRawFile) => {
     // 图标网址与图片名已由后端更新，重新拉一次列表同步这一行
     await reload()
   } catch (error) {
-    ElMessage.warning(resolveError(error, '上传图片失败'))
+    showApiWarning(error, '上传图片失败')
   } finally {
     logoUploadingMap[row.id] = false
   }
@@ -727,7 +728,7 @@ const autoFillFromUrl = async () => {
       ElMessage.warning('没能读取到网站信息，请手动填写')
     }
   } catch (error) {
-    ElMessage.warning(resolveError(error, '获取网址信息失败'))
+    showApiWarning(error, '获取网址信息失败')
   } finally {
     urlInfoLoading.value = false
   }
@@ -763,7 +764,7 @@ const handleCreate = async () => {
     ElMessage.success('添加成功!')
     await reload()
   } catch (error) {
-    ElMessage.warning(resolveError(error, '添加失败'))
+    showApiWarning(error, '添加失败')
   } finally {
     requestLoading.value = false
   }
@@ -774,7 +775,7 @@ const handleDelete = async (id: number) => {
     await fetchDeleteTool(id)
     ElMessage.success('删除成功!')
   } catch (error) {
-    ElMessage.warning(resolveError(error, '删除失败'))
+    showApiWarning(error, '删除失败')
   } finally {
     await reload()
   }
@@ -887,7 +888,7 @@ const handleImportFile = (file: UploadRawFile) => {
         `导入成功：工具 ${counts?.tools ?? 0} 条、分类 ${counts?.catelogs ?? 0} 条、搜索引擎 ${counts?.searchEngines ?? 0} 条（与现有合并，重复跳过），便签保留当前内容（导入内容可在「历史版本」找回）；图标会在后台按网址重新抓取并保存到 data 目录（抓不到时显示默认图片，稍后点「刷新」查看）`
       )
     } catch (error) {
-      ElMessage.warning(resolveError(error, '导入失败'))
+      showApiWarning(error, '导入失败')
     } finally {
       importLoading.value = false
       clearSearchEngineCache()
@@ -919,7 +920,7 @@ const handleExport = async () => {
     URL.revokeObjectURL(url)
     ElMessage.success('导出成功！')
   } catch (error) {
-    ElMessage.warning(resolveError(error, '导出失败'))
+    showApiWarning(error, '导出失败')
   }
 }
 

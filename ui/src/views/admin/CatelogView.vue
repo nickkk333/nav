@@ -112,7 +112,8 @@ import {
   fetchDeleteCatelog,
   fetchUpdateCateLog,
   fetchUpdateCatelogsSort,
-  resolveError,
+  showApiError,
+  showApiWarning,
 } from '../../api'
 import { useAdminStore } from '../../stores/admin'
 import { useTableColumnsStore } from '../../stores/tableColumns'
@@ -170,7 +171,7 @@ const reload = async () => {
   try {
     await adminStore.load(true)
   } catch (error) {
-    ElMessage.error(resolveError(error, '加载数据失败'))
+    showApiError(error, '加载数据失败')
   }
 }
 
@@ -207,7 +208,7 @@ const persistSort = async (movedId: number, targetId: number) => {
     await fetchUpdateCatelogsSort(updates)
     ElMessage({ message: '排序已更新', type: 'success', grouping: true, duration: 1200 })
   } catch (error) {
-    ElMessage.error(resolveError(error, '排序更新失败'))
+    showApiError(error, '排序更新失败')
     // 失败时以服务端数据为准
     await reload()
   }
@@ -310,7 +311,7 @@ const saveRow = async (row: Catelog) => {
     snapshotMap[row.id] = pickRow(row)
     ElMessage({ message: '已保存', type: 'success', grouping: true, duration: 1500 })
   } catch (error) {
-    ElMessage.warning(resolveError(error, '更新失败'))
+    showApiWarning(error, '更新失败')
   } finally {
     savingMap[row.id] = false
   }
@@ -342,7 +343,7 @@ const handleCreate = async () => {
     ElMessage.success('添加成功!')
     showAdd.value = false
   } catch (error) {
-    ElMessage.warning(resolveError(error, '添加失败'))
+    showApiWarning(error, '添加失败')
   } finally {
     requestLoading.value = false
     await reload()
@@ -354,13 +355,13 @@ const handleDelete = async (id: number) => {
     await fetchDeleteCatelog(id)
     ElMessage.success('删除分类成功，该分类下的工具已一并删除!')
   } catch (error) {
-    ElMessage.warning(resolveError(error, '删除分类失败'))
+    showApiWarning(error, '删除分类失败')
   } finally {
     await reload()
   }
 }
 
 onMounted(() => {
-  adminStore.load().catch((error) => ElMessage.error(resolveError(error, '加载数据失败')))
+  adminStore.load().catch((error) => showApiError(error, '加载数据失败'))
 })
 </script>

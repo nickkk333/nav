@@ -162,7 +162,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
-import { fetchGetAllSearchEngines, fetchUpdateSetting, fetchUpdateSiteConfig, fetchUpdateUser, fetchUploadImage, resolveError } from '../../api'
+import { fetchGetAllSearchEngines, fetchUpdateSetting, fetchUpdateSiteConfig, fetchUpdateUser, fetchUploadImage, showApiError, showApiWarning } from '../../api'
 import { useAdminStore } from '../../stores/admin'
 import ImageUploader from '../../components/ImageUploader.vue'
 import { createSquarePng } from '../../utils/image'
@@ -294,7 +294,7 @@ const reload = async () => {
     syncForms()
     await loadEngines()
   } catch (error) {
-    ElMessage.error(resolveError(error, '加载数据失败'))
+    showApiError(error, '加载数据失败')
   }
 }
 
@@ -313,7 +313,7 @@ const handleUpdateUser = async () => {
     ElMessage.success('修改成功!')
     userForm.password = ''
   } catch (error) {
-    ElMessage.warning(resolveError(error, '修改失败'))
+    showApiWarning(error, '修改失败')
   } finally {
     requestLoading.value = false
     await reload()
@@ -332,7 +332,7 @@ const handleUpdateSetting = async () => {
     setColorTheme(settingForm.colorTheme)
     ElMessage.success('修改成功!')
   } catch (error) {
-    ElMessage.warning(resolveError(error, '修改失败'))
+    showApiWarning(error, '修改失败')
   } finally {
     requestLoading.value = false
     await reload()
@@ -345,7 +345,7 @@ const handleUpdateSiteConfig = async () => {
     await fetchUpdateSiteConfig({ ...siteConfigForm })
     ElMessage.success('修改成功!')
   } catch (error) {
-    ElMessage.warning(resolveError(error, '修改失败'))
+    showApiWarning(error, '修改失败')
   } finally {
     requestLoading.value = false
     await reload()

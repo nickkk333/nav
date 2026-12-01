@@ -39,7 +39,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Close } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { fetchUploadMemoFile, resolveError } from '../../api'
+import { fetchUploadMemoFile, showApiError } from '../../api'
 import type { MemoFile } from '../../types'
 
 /**
@@ -336,7 +336,7 @@ const uploadFiles = async (files: File[]) => {
         const uploaded = await fetchUploadMemoFile(file)
         insertNodes(uploaded.isImage ? imageNodes(uploaded) : fileNodes(uploaded))
       } catch (e) {
-        ElMessage.error(resolveError(e, `上传「${file.name}」失败`))
+        showApiError(e, `上传「${file.name}」失败`)
       }
     }
   } finally {

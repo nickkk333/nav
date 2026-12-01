@@ -28,7 +28,7 @@ import {
   fetchGetMemoVersions,
   fetchRestoreMemoVersion,
   fetchSaveMemo,
-  resolveError,
+  showApiError,
 } from '../../api'
 import type { Memo, MemoVersion } from '../../types'
 import MemoEditor from './MemoEditor.vue'
@@ -90,7 +90,7 @@ const save = async (tip = false) => {
       const m = await fetchSaveMemo({ content: content.value, mode: 'rich' })
       serverContent.value = toEditorHtml(m)
     } catch (e) {
-      ElMessage.error(resolveError(e, '保存失败'))
+      showApiError(e, '保存失败')
     } finally {
       saving.value = false
     }
@@ -114,7 +114,7 @@ const showVersions = async () => {
   try {
     versions.value = await fetchGetMemoVersions()
   } catch (e) {
-    ElMessage.error(resolveError(e, '加载失败'))
+    showApiError(e, '加载失败')
   }
   verOpen.value = true
 }
@@ -135,7 +135,7 @@ const restore = async (v: MemoVersion) => {
     verOpen.value = false
     ElMessage.success('已恢复')
   } catch (e) {
-    ElMessage.error(resolveError(e, '恢复失败'))
+    showApiError(e, '恢复失败')
   }
 }
 
@@ -144,7 +144,7 @@ const delVer = async (v: MemoVersion) => {
     await fetchDeleteMemoVersion(v.id)
     versions.value = versions.value.filter((x) => x.id !== v.id)
   } catch (e) {
-    ElMessage.error(resolveError(e, '删除失败'))
+    showApiError(e, '删除失败')
   }
 }
 

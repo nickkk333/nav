@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { ElMessage } from 'element-plus'
 import type { AdminData, ApiResult, BackupData, BackupImportResult, Catelog, HomeData, Memo, MemoFile, MemoVersion, SearchEngine, Token, Tool, UrlInfo, User } from '../types'
 
 export const http = axios.create({
@@ -24,11 +25,17 @@ http.interceptors.response.use(
       window.localStorage.removeItem('_token')
       if (window.location.pathname.startsWith('/admin')) {
         window.location.href = '/login'
+      } else {
+        // 前台登录态失效：通知页面更新（隐藏便签、退出编辑），不弹「未登录」提示
+        window.dispatchEvent(new Event('nav:unauthorized'))
       }
     }
     return Promise.reject(error)
   }
 )
+
+/** 是否为登录失效（401）：已由响应拦截器统一处理，页面不必再弹提示 */
+export const isUnauthorized = (err: unknown): boolean => axios.isAxiosError(err) && err.response?.status === 401
 
 /** 把未知异常转成可读信息 */
 export const resolveError = (err: unknown, fallback = '请求失败'): string => {
@@ -41,6 +48,18 @@ export const resolveError = (err: unknown, fallback = '请求失败'): string =>
     return err.message
   }
   return fallback
+}
+
+/** 弹错误提示；401 静默跳过（登录失效已由拦截器处理，不再提示「未登录」） */
+export const showApiError = (err: unknown, fallback = '请求失败') => {
+  if (isUnauthorized(err)) return
+  ElMessage.error(resolveError(err, fallback))
+}
+
+/** 弹警告提示；401 静默跳过（同上） */
+export const showApiWarning = (err: unknown, fallback = '请求失败') => {
+  if (isUnauthorized(err)) return
+  ElMessage.warning(resolveError(err, fallback))
 }
 
 // ==================== 前台接口 ====================

@@ -156,7 +156,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
 import { CircleCloseFilled, Delete, PictureRounded, Plus, Upload, View } from '@element-plus/icons-vue'
-import { fetchUploadImage, resolveError } from '../api'
+import { fetchUploadImage, showApiWarning } from '../api'
 
 /** 单张图片的大小上限，与后端 service.MaxUploadSize 保持一致 */
 const MAX_UPLOAD_SIZE = 5 * 1024 * 1024
@@ -239,7 +239,7 @@ const handleUpload = async (options: UploadRequestOptions) => {
     emit('uploaded', file)
     ElMessage.success('上传成功，请点击提交保存')
   } catch (error) {
-    ElMessage.warning(resolveError(error, '上传失败'))
+    showApiWarning(error, '上传失败')
   } finally {
     uploading.value = false
   }

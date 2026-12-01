@@ -56,7 +56,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CopyDocument, Plus, Refresh } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
-import { fetchAddApiToken, fetchDeleteApiToken, resolveError } from '../../api'
+import { fetchAddApiToken, fetchDeleteApiToken, showApiError, showApiWarning } from '../../api'
 import { useAdminStore } from '../../stores/admin'
 import { useTableColumnsStore } from '../../stores/tableColumns'
 import type { TableColumnOption } from '../../stores/tableColumns'
@@ -92,7 +92,7 @@ const reload = async () => {
   try {
     await adminStore.load(true)
   } catch (error) {
-    ElMessage.error(resolveError(error, '加载数据失败'))
+    showApiError(error, '加载数据失败')
   }
 }
 
@@ -112,7 +112,7 @@ const handleCreate = async () => {
     ElMessage.success('添加成功!')
     showAdd.value = false
   } catch (error) {
-    ElMessage.warning(resolveError(error, '添加失败'))
+    showApiWarning(error, '添加失败')
   } finally {
     requestLoading.value = false
     await reload()
@@ -124,7 +124,7 @@ const handleDelete = async (id: number) => {
     await fetchDeleteApiToken(id)
     ElMessage.success('删除成功!')
   } catch (error) {
-    ElMessage.warning(resolveError(error, '删除失败'))
+    showApiWarning(error, '删除失败')
   } finally {
     await reload()
   }
@@ -149,6 +149,6 @@ const copyToken = async (value: string) => {
 }
 
 onMounted(() => {
-  adminStore.load().catch((error) => ElMessage.error(resolveError(error, '加载数据失败')))
+  adminStore.load().catch((error) => showApiError(error, '加载数据失败'))
 })
 </script>

@@ -96,7 +96,7 @@ import ProductivityDock from '../components/productivity/ProductivityDock.vue'
 import { isTypingContext } from '../utils/keyboard'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Setting } from '@element-plus/icons-vue'
-import { fetchBingWallpaperTitle, fetchDeleteTool, fetchUpdateToolsSort, resolveError } from '../api'
+import { fetchBingWallpaperTitle, fetchDeleteTool, fetchUpdateToolsSort, showApiError } from '../api'
 import { useCardSortable } from '../composables/useCardSortable'
 import { useSiteStore } from '../stores/site'
 import { displayCatelog, isLogin } from '../utils/check'
@@ -302,6 +302,12 @@ const canEdit = ref(isLogin())
 const editMode = ref(false)
 /** 搜索结果是临时的（还包含搜索引擎虚拟卡片），搜索时不参与拖拽排序 */
 const canSort = computed(() => canEdit.value && editMode.value && !isSearching.value)
+
+/** 前台接口返回 401（登录失效）：静默退出编辑与便签，不弹「未登录」提示 */
+const onUnauthorized = () => {
+  canEdit.value = false
+  editMode.value = false
+}
 
 /** 便签是私人数据（后端接口需要登录），未登录时不显示入口 */
 const showMemo = computed(() => canEdit.value && setting.value.hideMemo !== true)
@@ -513,7 +519,7 @@ const persistSort = async (key: string, oldIndex: number, newIndex: number) => {
     await fetchUpdateToolsSort(updates)
     ElMessage({ message: '排序已更新', type: 'success', grouping: true, duration: 1200 })
   } catch (error) {
-    ElMessage.error(resolveError(error, '排序更新失败'))
+    showApiError(error, '排序更新失败')
     // 失败时以服务端数据为准
     await site.load()
   }
@@ -583,7 +589,7 @@ const handleDeleteCard = async (tool: Tool) => {
     site.setTools(tools.value.filter((item) => item.id !== tool.id))
     ElMessage.success('删除成功')
   } catch (error) {
-    ElMessage.error(resolveError(error, '删除失败'))
+    showApiError(error, '删除失败')
   }
 }
 
@@ -806,6 +812,8 @@ onMounted(() => {
   window.addEventListener('pointerdown', onGlobalPointerDown)
   window.addEventListener('scroll', onGlobalScroll, true)
   window.addEventListener('keydown', onGlobalKeydown)
+  // 登录态失效（接口 401）时静默收起便签与编辑状态
+  window.addEventListener('nav:unauthorized', onUnauthorized)
 })
 onBeforeUnmount(() => {
   clearCardsTimer()
@@ -818,6 +826,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onGlobalPointerDown)
   window.removeEventListener('scroll', onGlobalScroll, true)
   window.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener('nav:unauthorized', onUnauthorized)
 })
 </script>
 

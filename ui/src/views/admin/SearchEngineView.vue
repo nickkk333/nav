@@ -125,7 +125,8 @@ import {
   fetchSaveSearchEngineLogo,
   fetchUpdateSearchEngine,
   fetchUpdateSearchEnginesSort,
-  resolveError,
+  showApiError,
+  showApiWarning,
 } from '../../api'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { useTableSortable } from '../../composables/useTableSortable'
@@ -254,7 +255,7 @@ const autoFillLogo = async () => {
       ElMessage.warning('没能读取到网站图标，可以手动填写或留空')
     }
   } catch (error) {
-    ElMessage.warning(resolveError(error, '获取 logo 失败'))
+    showApiWarning(error, '获取 logo 失败')
   } finally {
     urlInfoLoading.value = false
   }
@@ -272,7 +273,7 @@ const saveLogoToLocal = async () => {
       form.logo = localUrl
     }
   } catch (error) {
-    ElMessage.warning(resolveError(error, 'logo 保存到本地失败，将保留原地址'))
+    showApiWarning(error, 'logo 保存到本地失败，将保留原地址')
   }
 }
 
@@ -281,7 +282,7 @@ const loadEngines = async () => {
   try {
     engines.value = await fetchGetAllSearchEngines()
   } catch (error) {
-    ElMessage.error(resolveError(error, '加载搜索引擎失败'))
+    showApiError(error, '加载搜索引擎失败')
   } finally {
     loading.value = false
   }
@@ -304,7 +305,7 @@ const persistSort = async (movedId: number, targetId: number) => {
     clearSearchEngineCache()
     ElMessage.success('排序已更新')
   } catch (error) {
-    ElMessage.error(resolveError(error, '排序更新失败'))
+    showApiError(error, '排序更新失败')
     await loadEngines()
   }
 }
@@ -356,7 +357,7 @@ const handleSubmit = async () => {
     showDialog.value = false
     await loadEngines()
   } catch (error) {
-    ElMessage.warning(resolveError(error, '保存失败'))
+    showApiWarning(error, '保存失败')
   } finally {
     requestLoading.value = false
   }
@@ -369,7 +370,7 @@ const handleToggleEnabled = async (row: SearchEngine, enabled: boolean) => {
     ElMessage.success(enabled ? '已启用' : '已停用')
   } catch (error) {
     row.enabled = !enabled
-    ElMessage.warning(resolveError(error, '操作失败'))
+    showApiWarning(error, '操作失败')
   }
 }
 
@@ -379,7 +380,7 @@ const handleDelete = async (id: number) => {
     clearSearchEngineCache()
     ElMessage.success('删除成功!')
   } catch (error) {
-    ElMessage.warning(resolveError(error, '删除失败'))
+    showApiWarning(error, '删除失败')
   } finally {
     await loadEngines()
   }
