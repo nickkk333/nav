@@ -2,6 +2,7 @@ package service
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 
 	"github.com/nickkk333/nav/database"
@@ -10,9 +11,149 @@ import (
 	"github.com/nickkk333/nav/utils"
 )
 
+// toolColumns 工具查询的公共列（t 为 nav_table 的别名）
+const toolColumns = `t.id, t.name, t.url, t.internal_url, t.logo, t.logo_name, t.catelog, t."desc", t.sort, t."hide",
+	t.owner_id, t.catelog_id, t.show_in_default`
+
+// sharedNotHiddenSql 共享数据里「对普通用户可见」的条件：自身没有隐藏，所在分类也没有被管理员隐藏。
+// 分类记录不存在（历史数据）时按可见处理
+const sharedNotHiddenSql = `t.owner_id = 0 AND IFNULL(t."hide", 0) = 0
+		AND IFNULL((SELECT c."hide" FROM nav_catelog c WHERE c.id = t.catelog_id), 0) = 0`
+
+// toolVisibleWhere 当前用户在首页能看到的卡片范围：
+// 管理员看到的是自己维护的共享内容（隐藏的除外）；普通用户看到共享的（未隐藏的）加上自己的
+func toolVisibleWhere(actor types.Actor) (string, []any) {
+	if actor.IsAdmin {
+		return `(` + sharedNotHiddenSql + `)`, nil
+	}
+	return `(t.owner_id = ?) OR (` + sharedNotHiddenSql + `)`, []any{actor.UserID}
+}
+
+// OwnerDirUid 工具 / 搜索引擎的图标文件所在的数据目录对应的用户 id：共享数据（归属 0）的文件在管理员目录里
+func OwnerDirUid(ownerID int) int {
+	return ownerDirUid(ownerID)
+}
+
+// ownerDirUid 工具 / 搜索引擎的图标文件所在的数据目录：共享数据（归属 0）的文件在管理员目录里
+func ownerDirUid(ownerID int) int {
+	if ownerID == types.OwnerShared {
+		return database.AdminID()
+	}
+	return ownerID
+}
+
+// queryTools 按条件查询工具并带上归属用户名
+func queryTools(where string, args ...any) []types.Tool {
+	rows, err := database.DB.Query(`SELECT `+toolColumns+`, IFNULL(u.name, '') FROM nav_table t
+		LEFT JOIN nav_user u ON u.id = t.owner_id
+		WHERE `+where+` ORDER BY t.sort, t.id;`, args...)
+	if err != nil {
+		utils.CheckErr(err)
+		return []types.Tool{}
+	}
+	defer rows.Close()
+	tools := make([]types.Tool, 0)
+	for rows.Next() {
+		var tool types.Tool
+		var ownerName string
+		if err := scanJoined(rows, &tool, &ownerName); err != nil {
+			utils.CheckErr(err)
+			continue
+		}
+		tool.OwnerName = ownerName
+		tools = append(tools, tool)
+	}
+	return tools
+}
+
+// scanJoined 扫描一行工具（含归属用户名）
+func scanJoined(rows *sql.Rows, tool *types.Tool, ownerName *string) error {
+	var (
+		internalUrl sql.NullString
+		logoName    sql.NullString
+		sortVal     sql.NullInt64
+		hide        sql.NullBool
+		show        sql.NullBool
+	)
+	if err := rows.Scan(&tool.Id, &tool.Name, &tool.Url, &internalUrl, &tool.Logo, &logoName, &tool.Catelog, &tool.Desc,
+		&sortVal, &hide, &tool.OwnerId, &tool.CatelogId, &show, ownerName); err != nil {
+		return err
+	}
+	tool.InternalUrl = internalUrl.String
+	tool.LogoName = logoName.String
+	tool.Sort = int(sortVal.Int64)
+	tool.Hide = hide.Bool
+	tool.ShowInDefault = !show.Valid || show.Bool
+	return nil
+}
+
+// GetAllTools 全部工具（含所有用户的），带归属用户名
+func GetAllTools() []types.Tool {
+	return queryTools(`1 = 1`)
+}
+
+// GetAdminTools 后台「工具管理」里当前用户能看到的工具：
+// 管理员看到所有用户的数据；普通用户看到共享的（未隐藏的）加上自己的
+func GetAdminTools(actor types.Actor) []types.Tool {
+	if actor.IsAdmin {
+		return GetAllTools()
+	}
+	where, args := toolVisibleWhere(actor)
+	return queryTools(where, args...)
+}
+
+// GetTool 按 id 取工具
+func GetTool(id int) (types.Tool, bool) {
+	tools := queryTools(`t.id = ?`, id)
+	if len(tools) == 0 {
+		return types.Tool{}, false
+	}
+	return tools[0], true
+}
+
+// canSeeTool 当前用户能否看到这张卡片（首页删除 / 设为默认页显示前的校验）
+func canSeeTool(actor types.Actor, tool types.Tool) bool {
+	if !actor.CanSee(tool.OwnerId) {
+		return false
+	}
+	if actor.IsAdmin || tool.OwnerId != types.OwnerShared {
+		return true
+	}
+	if tool.Hide {
+		return false
+	}
+	cate, ok := getCatelogById(tool.CatelogId)
+	return !ok || !cate.Hide
+}
+
+// resolveCatelog 确定工具归属的分类：优先用分类 id；没有 id 时按名称在当前用户可见的分类里找
+// （先找自己的，再找共享的）。名称也为空表示不分类
+func resolveCatelog(actor types.Actor, catelogId int, catelogName string) (types.Catelog, error) {
+	if catelogId > 0 {
+		cate, ok := getCatelogById(catelogId)
+		if !ok || !actor.CanSee(cate.OwnerId) || (cate.OwnerId == types.OwnerShared && cate.Hide && !actor.IsAdmin) {
+			return types.Catelog{}, fmt.Errorf("分类不存在或无权使用")
+		}
+		return cate, nil
+	}
+	name := strings.TrimSpace(catelogName)
+	if name == "" {
+		return types.Catelog{}, nil
+	}
+	if !actor.IsAdmin {
+		if cate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, name, actor.UserID); ok {
+			return cate, nil
+		}
+	}
+	if cate, ok := getCatelogWhere(`name = ? AND owner_id = 0 AND IFNULL("hide", 0) = 0`, name); ok {
+		return cate, nil
+	}
+	return types.Catelog{}, fmt.Errorf("分类「%s」不存在", name)
+}
+
 // ImportTools 批量导入工具（兼容旧的 /admin/importTools 接口，只处理工具，其余保留原样）
-func ImportTools(data []types.Tool) error {
-	return ImportBackupData(types.BackupData{Tools: data})
+func ImportTools(actor types.Actor, data []types.Tool) error {
+	return ImportBackupData(actor, types.BackupData{Tools: data})
 }
 
 // isRemoteImageUrl 判断 logo 是否是可下载的图片外链（http://、https://、// 开头）
@@ -21,20 +162,20 @@ func isRemoteImageUrl(logo string) bool {
 }
 
 // needRefreshToolLogo 保存工具（新增/修改/导入）时判断图标是否需要重新获取，需要重新获取的情况：
-//   - logo_name 指向的图片在 data/images 里并不存在（还没有本地图片，或换机器导入备份）
+//   - logo_name 指向的图片在该用户的数据目录（images）里并不存在（还没有本地图片，或换机器导入备份）
 //   - logo_name 为空，且 logo 为空 / 是可下载的图片外链 / 是指向本机但文件不存在的本地地址
 //
 // 本机已经有图片（logo_name 指向的文件存在，例如后台上传的图片）时保持不动
-func needRefreshToolLogo(logo string, logoName string) bool {
+func needRefreshToolLogo(uid int, logo string, logoName string) bool {
 	logoName = strings.TrimSpace(logoName)
 	if logoName != "" {
-		return !LocalImageNameExist(logoName)
+		return !LocalImageNameExist(uid, logoName)
 	}
-	return needRefreshToolLogoUrl(logo)
+	return needRefreshToolLogoUrl(uid, logo)
 }
 
 // needRefreshToolLogoUrl 只按 logo 网址判断图标是否需要重新获取
-func needRefreshToolLogoUrl(logo string) bool {
+func needRefreshToolLogoUrl(uid int, logo string) bool {
 	logo = strings.TrimSpace(logo)
 	if logo == "" {
 		return true
@@ -42,11 +183,11 @@ func needRefreshToolLogoUrl(logo string) bool {
 	if isRemoteImageUrl(logo) {
 		return true
 	}
-	return needFetchLogo(logo)
+	return needFetchLogo(uid, logo)
 }
 
 // ToolLogo 工具图标的处理结果：
-// Logo 是图标网址（可以下载到图片的 url 地址），LogoName 是下载保存到 data 目录（data/images）的图片文件名
+// Logo 是图标网址（可以下载到图片的 url 地址），LogoName 是下载保存到用户数据目录（images）的图片文件名
 type ToolLogo struct {
 	Logo     string `json:"logo"`
 	LogoName string `json:"logoName"`
@@ -55,11 +196,11 @@ type ToolLogo struct {
 // ResolveToolLogo 保存工具（新增/修改/导入）时统一处理图标：
 //  1. 本机已经有图片（logo_name 指向的文件存在）时保持不动，原样返回
 //  2. 需要重新获取时先按工具网址抓取网站图标（goscraper），抓不到再用 gstatic 的图标接口兜底
-//  3. 拿到图标网址就下载保存到 data/images（文件名使用工具名称），logo 存图标网址、logoName 存文件名
-//  4. 都拿不到、或图片下载失败时把两个字段都置空，前台会显示默认图标 default.png
+//  3. 拿到图标网址就下载保存到用户数据目录（文件名使用工具名称），logo 存图标网址、logoName 存文件名
+//  4. 都拿不到、或图片下载失败时把两个字段都置空，前台会显示默认图标
 //
 // 工具没有填写网址时保留原有的 logo 网址（图片名留空，前台按网址显示或退化为默认图标）
-func ResolveToolLogo(name string, siteUrl string, logo string, logoName string) ToolLogo {
+func ResolveToolLogo(uid int, name string, siteUrl string, logo string, logoName string) ToolLogo {
 	logo = strings.TrimSpace(logo)
 	logoName = strings.TrimSpace(logoName)
 	// 图片名必须是合法的文件名，非法值（手填了路径等）直接丢掉，避免读到别的文件
@@ -67,7 +208,7 @@ func ResolveToolLogo(name string, siteUrl string, logo string, logoName string) 
 		logger.LogError("工具 %s 的图标图片名不合法，已忽略: %s", name, logoName)
 		logoName = ""
 	}
-	if !needRefreshToolLogo(logo, logoName) {
+	if !needRefreshToolLogo(uid, logo, logoName) {
 		return ToolLogo{Logo: logo, LogoName: logoName}
 	}
 	// 工具没有填写网址时没法按网址抓图标，保留原有的 logo 网址（图片名留空，前台按网址显示或退化为默认图标）
@@ -75,7 +216,7 @@ func ResolveToolLogo(name string, siteUrl string, logo string, logoName string) 
 		logger.LogError("工具 %s 没有填写网址，无法获取图标", name)
 		return ToolLogo{Logo: logo}
 	}
-	return FetchToolLogoBySiteUrl(name, siteUrl)
+	return FetchToolLogoBySiteUrl(uid, name, siteUrl)
 }
 
 // StartToolLogoFetchAsync 后台抓取工具图标（新增工具时用，避免接口被下载阻塞）
@@ -85,9 +226,9 @@ func ResolveToolLogo(name string, siteUrl string, logo string, logoName string) 
 // 前台此时用名称首字符占位（ToolCard 的 LogoFallback），下次刷新就有真实图标了。
 //
 // 返回 true 表示已启动后台任务（需要抓取），false 表示无需抓取（图标本就可用）
-func StartToolLogoFetchAsync(id int, name string, siteUrl string, logo string, logoName string) bool {
+func StartToolLogoFetchAsync(uid int, id int, name string, siteUrl string, logo string, logoName string) bool {
 	// 本机已经有这张图片（后台上传或之前抓过）时不用再抓
-	if !needRefreshToolLogo(logo, logoName) {
+	if !needRefreshToolLogo(uid, logo, logoName) {
 		return false
 	}
 	if strings.TrimSpace(siteUrl) == "" {
@@ -95,7 +236,7 @@ func StartToolLogoFetchAsync(id int, name string, siteUrl string, logo string, l
 		return false
 	}
 	go func() {
-		resolved := FetchToolLogoBySiteUrl(name, siteUrl)
+		resolved := FetchToolLogoBySiteUrl(uid, name, siteUrl)
 		if resolved.Logo == "" {
 			// 没抓到：保持空图标，前台用名称首字符占位，不影响工具本身已入库
 			return
@@ -109,9 +250,9 @@ func StartToolLogoFetchAsync(id int, name string, siteUrl string, logo string, l
 
 // FetchToolLogoBySiteUrl 按工具网址获取图标并下载保存到本地：
 // 先用 goscraper 抓网站图标，抓不到再用 gstatic 的图标接口兜底；拿到图标网址就下载保存到
-// data 目录（data/images，文件名使用工具名称），返回图标网址与保存后的文件名
-// 工具没有填写网址、抓不到图标、图片下载或保存失败时都返回空值（两个字段都置空，前台显示默认图标 default.png）
-func FetchToolLogoBySiteUrl(name string, siteUrl string) ToolLogo {
+// 用户数据目录（images，文件名使用工具名称），返回图标网址与保存后的文件名
+// 工具没有填写网址、抓不到图标、图片下载或保存失败时都返回空值（两个字段都置空，前台显示默认图标）
+func FetchToolLogoBySiteUrl(uid int, name string, siteUrl string) ToolLogo {
 	siteUrl = strings.TrimSpace(siteUrl)
 	if siteUrl == "" {
 		logger.LogError("工具 %s 没有填写网址，无法获取图标", name)
@@ -122,7 +263,7 @@ func FetchToolLogoBySiteUrl(name string, siteUrl string) ToolLogo {
 		logger.LogError("工具 %s 未能获取到图标，图标置空，前台显示默认图标", name)
 		return ToolLogo{}
 	}
-	savedName, err := SaveToolLogo(name, iconUrl)
+	savedName, err := SaveToolLogo(uid, name, iconUrl)
 	if err != nil {
 		logger.LogError("工具 %s 的图标下载失败，图标置空，前台显示默认图标: %s", name, err)
 		return ToolLogo{}
@@ -137,21 +278,20 @@ func FetchToolLogoBySiteUrl(name string, siteUrl string) ToolLogo {
 
 // ResolveUpdatedToolLogo 更新工具时处理图标（表格里改 logo 网址后的规则）：
 //  1. logo 网址没有改动：按 ResolveToolLogo 的规则处理（本机已经有这张图片就原样不动）
-//  2. 改成图片外链（http://、https:// 开头）：先按填写的地址下载这张图片保存到 data/images，
-//     保存成功时 logo 网址保持填写的地址
+//  2. 改成图片外链（http://、https:// 开头）：先按填写的地址下载这张图片保存到 images，保存成功时 logo 网址保持填写的地址
 //  3. 按填写的地址拿不到图片（下载失败、地址不是图片）、或改成了空与其他内容：
 //     改按工具网址走 FetchToolLogoBySiteUrl 获取网站图标（goscraper，抓不到用 gstatic 兜底）
 //
-// 获取成功时 logo 存拿到的图标网址、logoName 存保存的图片文件名；都拿不到时两个字段都置空（前台显示默认图标 default.png）
-func ResolveUpdatedToolLogo(name string, siteUrl string, logo string, logoName string, oldLogo string) ToolLogo {
+// 获取成功时 logo 存拿到的图标网址、logoName 存保存的图片文件名；都拿不到时两个字段都置空（前台显示默认图标）
+func ResolveUpdatedToolLogo(uid int, name string, siteUrl string, logo string, logoName string, oldLogo string) ToolLogo {
 	logo = strings.TrimSpace(logo)
-	// logo 网址没改动时按原有规则处理
+	// logo 网址没有改动时按原有规则处理
 	if logo == strings.TrimSpace(oldLogo) {
-		return ResolveToolLogo(name, siteUrl, logo, logoName)
+		return ResolveToolLogo(uid, name, siteUrl, logo, logoName)
 	}
 	// 改成图片外链时先按填写的地址下载这张图片
 	if isRemoteImageUrl(logo) {
-		savedName, err := SaveToolLogoFromImageUrl(name, logo)
+		savedName, err := SaveToolLogoFromImageUrl(uid, name, logo)
 		if err != nil {
 			logger.LogError("工具 %s 的图标下载失败，改按工具网址重新获取: %s", name, err)
 		} else if savedName != "" {
@@ -160,21 +300,7 @@ func ResolveUpdatedToolLogo(name string, siteUrl string, logo string, logoName s
 		}
 	}
 	// 改成空或其他内容、或按填写的地址拿不到图片时：按工具网址重新获取网站图标
-	return FetchToolLogoBySiteUrl(name, siteUrl)
-}
-
-// UpdateTool 更新工具，同时更新图片表
-func UpdateTool(data types.UpdateToolDto) {
-	_, err := database.DB.Exec(`
-		UPDATE nav_table
-		SET name = ?, url = ?, internal_url = ?, logo = ?, logo_name = ?, catelog = ?, "desc" = ?, sort = ?, "hide" = ?
-		WHERE id = ?;
-		`, data.Name, data.Url, data.InternalUrl, data.Logo, data.LogoName, data.Catelog, data.Desc, data.Sort, data.Hide, data.Id)
-	utils.CheckErr(err)
-	// 图片已经下载到 data/images 时不需要再缓存到数据库，前台直接读本地图片
-	if strings.TrimSpace(data.LogoName) == "" {
-		UpdateImg(data.Logo)
-	}
+	return FetchToolLogoBySiteUrl(uid, name, siteUrl)
 }
 
 // ResolveToolInsertIndex 计算新工具在排序中的插入位置（count 为插入前的工具总数）
@@ -195,10 +321,23 @@ func ResolveToolInsertIndex(sort int, count int) int {
 	return index
 }
 
-// AddTool 新增工具
-// 排序规则：-1（默认）或负数排到最后；0 或留空排到最前；正数插入到该序号位置
+// AddTool 新增工具：归属为当前用户（管理员新增的是全站共享的工具），
+// 「隐藏」只有管理员能设置；排序规则：-1（默认）或负数排到最后；0 或留空排到最前；正数插入到该序号位置，
 // 落位完成后把所有工具的排序值重排成从 1 开始依次递增
-func AddTool(data types.AddToolDto) (int64, error) {
+func AddTool(actor types.Actor, data types.AddToolDto) (int64, error) {
+	name := strings.TrimSpace(data.Name)
+	if name == "" {
+		return 0, fmt.Errorf("名称不能为空")
+	}
+	cate, err := resolveCatelog(actor, data.CatelogId, data.Catelog)
+	if err != nil {
+		return 0, err
+	}
+	showInDefault := true
+	if data.ShowInDefault != nil {
+		showInDefault = *data.ShowInDefault
+	}
+	ownerID := actor.OwnerID()
 	tx, err := database.DB.Begin()
 	if err != nil {
 		return 0, err
@@ -210,30 +349,16 @@ func AddTool(data types.AddToolDto) (int64, error) {
 	}()
 
 	// 先取出当前所有工具 id（按排序升序），用于计算新工具的落点
-	rows, err := tx.Query(`
-		SELECT id FROM nav_table ORDER BY sort, id;
-		`)
+	ids, err := orderedToolIds(tx)
 	if err != nil {
-		return 0, err
-	}
-	ids := make([]int64, 0)
-	for rows.Next() {
-		var eachId int64
-		if err = rows.Scan(&eachId); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, eachId)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
 		return 0, err
 	}
 
 	res, err := tx.Exec(`
-		INSERT INTO nav_table (name, url, internal_url, logo, logo_name, catelog, "desc", sort, "hide")
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-		`, data.Name, data.Url, data.InternalUrl, data.Logo, data.LogoName, data.Catelog, data.Desc, data.Sort, data.Hide)
+		INSERT INTO nav_table (name, url, internal_url, logo, logo_name, catelog, "desc", sort, "hide", owner_id, catelog_id, show_in_default)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+		`, name, data.Url, strings.TrimSpace(data.InternalUrl), data.Logo, data.LogoName, cate.Name, data.Desc, data.Sort,
+		data.Hide && actor.IsAdmin, ownerID, cate.Id, showInDefault)
 	if err != nil {
 		return 0, err
 	}
@@ -250,61 +375,53 @@ func AddTool(data types.AddToolDto) (int64, error) {
 	ordered = append(ordered, id)
 	ordered = append(ordered, ids[index:]...)
 
-	stmt, err := tx.Prepare(`UPDATE nav_table SET sort = ? WHERE id = ?;`)
-	if err != nil {
+	if err = renumberRows(tx, `UPDATE nav_table SET sort = ? WHERE id = ?;`, ordered); err != nil {
 		return 0, err
-	}
-	defer stmt.Close()
-	for i, eachId := range ordered {
-		if _, err = stmt.Exec(i+1, eachId); err != nil {
-			return 0, err
-		}
 	}
 
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
-	logger.LogInfo("新增工具: %s", data.Name)
+	logger.LogInfo("新增工具: %s（归属 uid=%d）", name, ownerID)
 
-	// 图片已经下载到 data/images 时不需要再缓存到数据库，前台直接读本地图片
+	// 图片已经下载到 images 时不需要再缓存，前台直接读本地图片
 	if strings.TrimSpace(data.LogoName) == "" && data.Logo != "" {
-		UpdateImg(data.Logo)
+		UpdateImg(ownerDirUid(ownerID), data.Logo)
 	}
 	return id, nil
 }
 
-// GetAllTool 获取全部工具（按排序升序）
-func GetAllTool() []types.Tool {
-	rows, err := database.DB.Query(`
-		SELECT id, name, url, internal_url, logo, logo_name, catelog, "desc", sort, "hide"
-		FROM nav_table ORDER BY sort;
-		`)
+// orderedToolIds 按排序取出全部工具 id
+func orderedToolIds(tx *sql.Tx) ([]int64, error) {
+	rows, err := tx.Query(`SELECT id FROM nav_table ORDER BY sort, id;`)
 	if err != nil {
-		utils.CheckErr(err)
-		return []types.Tool{}
+		return nil, err
 	}
 	defer rows.Close()
-
-	results := make([]types.Tool, 0)
+	ids := make([]int64, 0)
 	for rows.Next() {
-		var tool types.Tool
-		var (
-			internalUrl sql.NullString
-			logoName    sql.NullString
-			sortVal     sql.NullInt64
-			hide        sql.NullBool
-		)
-		if err = rows.Scan(&tool.Id, &tool.Name, &tool.Url, &internalUrl, &tool.Logo, &logoName, &tool.Catelog, &tool.Desc, &sortVal, &hide); err != nil {
-			utils.CheckErr(err)
-			continue
+		var eachId int64
+		if err = rows.Scan(&eachId); err != nil {
+			return nil, err
 		}
-		tool.InternalUrl = internalUrl.String
-		tool.LogoName = logoName.String
-		tool.Sort = int(sortVal.Int64)
-		tool.Hide = hide.Bool
-		results = append(results, tool)
+		ids = append(ids, eachId)
 	}
-	return results
+	return ids, rows.Err()
+}
+
+// renumberRows 按给定顺序把排序值重写成从 1 开始依次递增
+func renumberRows(tx *sql.Tx, sql string, ids []int64) error {
+	stmt, err := tx.Prepare(sql)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i, eachId := range ids {
+		if _, err = stmt.Exec(i+1, eachId); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // GetToolLogoById 根据 id 取出工具的图标网址与保存到本地的图片名（更新/删除前用于清理旧的本地图片）
@@ -349,10 +466,64 @@ func UpdateToolLogo(id int, logo string, logoName string) error {
 	return err
 }
 
-// RemoveToolLogoIfUnused 清理工具换掉或删除后的本地旧图片，还有别的工具在用同一张图片时不删
-// 需要在更新/删除数据库记录之后调用；图标网址等非本地图片不做处理
+// UpdateTool 更新工具：管理员可以修改任何工具，普通用户只能修改自己的
+// （共享工具的「是否在默认页显示」走 SetToolShowInDefault，保存为个人配置）。
+// 「隐藏」只有管理员能设置，普通用户提交的值会被忽略
+func UpdateTool(actor types.Actor, data types.UpdateToolDto) error {
+	old, ok := GetTool(data.Id)
+	if !ok {
+		return fmt.Errorf("工具不存在")
+	}
+	if !actor.CanManage(old.OwnerId) {
+		return ErrForbidden
+	}
+	name := strings.TrimSpace(data.Name)
+	if name == "" {
+		return fmt.Errorf("名称不能为空")
+	}
+	cate, err := resolveCatelog(actor, data.CatelogId, data.Catelog)
+	if err != nil {
+		return err
+	}
+	uid := ownerDirUid(old.OwnerId)
+	// 先取出旧的图标网址与本地图片名：用于判断 logo 网址有没有被改动（没改动时图标按原有规则处理）
+	oldLogo, oldLogoName := old.Logo, old.LogoName
+	// 处理图标：logo 网址被改成图片外链时先按填写的地址下载这张图片（下载不到则回退），
+	// 改成空与其他内容时按工具网址抓取网站图标（抓不到用 gstatic 兜底），拿到图标就下载到 images：
+	// logo 存图标网址、logoName 存图片名；都拿不到则都置空，前台显示默认图标
+	resolved := ResolveUpdatedToolLogo(uid, name, data.Url, data.Logo, data.LogoName, oldLogo)
+	hide := old.Hide
+	if actor.IsAdmin {
+		hide = data.Hide
+	}
+	showInDefault := old.ShowInDefault
+	if data.ShowInDefault != nil {
+		showInDefault = *data.ShowInDefault
+	}
+	_, err = database.DB.Exec(`
+		UPDATE nav_table
+		SET name = ?, url = ?, internal_url = ?, logo = ?, logo_name = ?, catelog = ?, catelog_id = ?, "desc" = ?, sort = ?, "hide" = ?, show_in_default = ?
+		WHERE id = ?;
+		`, name, data.Url, strings.TrimSpace(data.InternalUrl), resolved.Logo, resolved.LogoName, cate.Name, cate.Id,
+		data.Desc, data.Sort, hide, showInDefault, data.Id)
+	if err != nil {
+		return utils.CheckErr(err)
+	}
+	// 图片已经下载到 images 时不需要再缓存到数据库，前台直接读本地图片
+	if strings.TrimSpace(resolved.LogoName) == "" {
+		UpdateImg(uid, resolved.Logo)
+	}
+	// 图标换掉（含改名后文件名变化、或置空）时删除旧的本地图片
+	if (oldLogoName != "" || oldLogo != "") && (oldLogoName != resolved.LogoName || oldLogo != resolved.Logo) {
+		RemoveToolLogoIfUnused(uid, oldLogo, oldLogoName)
+	}
+	return nil
+}
+
+// RemoveToolLogoIfUnused 清理工具换掉或删除后的本地旧图片，同一数据目录里还有别的工具在用同一张图片时不删。
+// uid 是图片所在的数据目录（见 ownerDirUid）；需要在更新/删除数据库记录之后调用；图标网址等非本地图片不做处理。
 // logoName 为工具原来的图片名（logo_name），为空时兼容老数据从 logo 里取本地图片地址
-func RemoveToolLogoIfUnused(logo string, logoName string) {
+func RemoveToolLogoIfUnused(uid int, logo string, logoName string) {
 	name := strings.TrimSpace(logoName)
 	if !isSafeImageFileName(name) {
 		name = LocalImageName(logo)
@@ -360,38 +531,128 @@ func RemoveToolLogoIfUnused(logo string, logoName string) {
 	if name == "" {
 		return
 	}
-	// 还有别的工具在引用这张图片（logo_name 指向它，或老数据把本地地址存在 logo 里）时不删
+	// 同一目录里还有别的工具在引用这张图片（logo_name 指向它，或老数据把本地地址存在 logo 里）时不删
 	var count int
 	if err := database.DB.QueryRow(
-		`SELECT COUNT(*) FROM nav_table WHERE logo_name = ? OR logo = ?;`,
-		name, UploadUrlPrefix+name).Scan(&count); err != nil {
+		`SELECT COUNT(*) FROM nav_table WHERE owner_id = ? AND (logo_name = ? OR logo = ?);`,
+		ownerIDOfDir(uid), name, UploadUrlPrefix+name).Scan(&count); err != nil {
 		utils.CheckErr(err)
 		return
 	}
 	if count > 0 {
 		return
 	}
-	RemoveLocalImageByName(name)
+	RemoveLocalImageByName(uid, name)
 }
 
-// UpdateToolsSort 批量更新工具排序
-func UpdateToolsSort(updates []types.UpdateToolsSortDto) error {
+// ownerIDOfDir 数据目录对应的归属值（ownerDirUid 的逆运算）
+func ownerIDOfDir(uid int) int {
+	if uid == database.AdminID() {
+		return types.OwnerShared
+	}
+	return uid
+}
+
+// DeleteTool 删除工具：管理员可以删除任何工具，普通用户只能删除自己添加的（永久删除）
+func DeleteTool(actor types.Actor, id int) error {
+	tool, ok := GetTool(id)
+	if !ok {
+		return nil
+	}
+	if !actor.CanManage(tool.OwnerId) {
+		return ErrForbidden
+	}
+	uid := ownerDirUid(tool.OwnerId)
+	if _, err := database.DB.Exec(`DELETE FROM nav_table WHERE id = ?;`, id); err != nil {
+		return utils.CheckErr(err)
+	}
+	// 所有用户对这张卡片的个人配置（排序 / 默认页显示）一并清理
+	database.DB.Exec(`DELETE FROM nav_user_tool WHERE tool_id = ?;`, id)
+	// 删除该工具的外链图标文件缓存（还有别的工具在用同一网址时不删）
+	RemoveCachedImgIfUnused(uid, tool.Logo)
+	// 同时删除该工具保存在本地的图标图片（还有别的工具在用时不删）
+	RemoveToolLogoIfUnused(uid, tool.Logo, tool.LogoName)
+	return nil
+}
+
+// UpdateToolsSort 后台「工具管理」的拖拽排序：更新工具自身的排序值（决定所有看到它的用户的默认顺序）。
+// 管理员可以给任何工具排序；普通用户只能给自己的工具排序，提交里其他人的工具会被忽略
+func UpdateToolsSort(actor types.Actor, updates []types.UpdateToolsSortDto) error {
 	tx, err := database.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`UPDATE nav_table SET sort = ? WHERE id = ?`)
+	var stmt *sql.Stmt
+	if actor.IsAdmin {
+		stmt, err = tx.Prepare(`UPDATE nav_table SET sort = ? WHERE id = ?`)
+	} else {
+		stmt, err = tx.Prepare(`UPDATE nav_table SET sort = ? WHERE id = ? AND owner_id = ?`)
+	}
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
 	for _, update := range updates {
-		if _, err = stmt.Exec(update.Sort, update.Id); err != nil {
+		args := []any{update.Sort, update.Id}
+		if !actor.IsAdmin {
+			args = append(args, actor.UserID)
+		}
+		if _, err = stmt.Exec(args...); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// UpdateUserToolsSort 保存用户在首页拖动后的卡片顺序：只写入当前用户的个人配置，
+// 不影响其他人看到的顺序；不是该用户可见的卡片会被忽略
+func UpdateUserToolsSort(actor types.Actor, updates []types.UpdateUserToolsSortDto) error {
+	where, visibilityArgs := toolVisibleWhere(actor)
+	tx, err := database.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 可见范围在 SQL 里判断：事务持有唯一的数据库连接，不能再通过 database.DB 另发查询
+	// （可见范围的条件要用括号整体括起来，否则 OR 会把「指定了卡片 id」的条件打散）
+	stmt, err := tx.Prepare(`
+		INSERT INTO nav_user_tool (user_id, tool_id, sort, show_in_default)
+		SELECT ?, t.id, ?, NULL FROM nav_table t WHERE t.id = ? AND (` + where + `)
+		ON CONFLICT(user_id, tool_id) DO UPDATE SET sort = excluded.sort;
+		`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, update := range updates {
+		args := []any{actor.UserID, update.Sort, update.Id}
+		args = append(args, visibilityArgs...)
+		if _, err = stmt.Exec(args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetToolShowInDefault 设置卡片「是否在默认页显示」：
+//   - 管理员设置的是工具自身的默认值，对所有看到这张（共享）卡片的用户生效
+//   - 普通用户设置的是只对自己生效的个人配置（共享卡片不会被改动，其他用户不受影响）；
+//     自己添加的卡片直接改工具本身
+func SetToolShowInDefault(actor types.Actor, id int, show bool) error {
+	tool, ok := GetTool(id)
+	if !ok || !canSeeTool(actor, tool) {
+		return fmt.Errorf("工具不存在")
+	}
+	if actor.IsAdmin || tool.OwnerId == actor.UserID {
+		_, err := database.DB.Exec(`UPDATE nav_table SET show_in_default = ? WHERE id = ?;`, show, id)
+		return utils.CheckErr(err)
+	}
+	_, err := database.DB.Exec(`
+		INSERT INTO nav_user_tool (user_id, tool_id, sort, show_in_default) VALUES (?, ?, NULL, ?)
+		ON CONFLICT(user_id, tool_id) DO UPDATE SET show_in_default = excluded.show_in_default;
+		`, actor.UserID, id, show)
+	return utils.CheckErr(err)
 }

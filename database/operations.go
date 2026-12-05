@@ -1,138 +1,44 @@
 package database
 
-import "github.com/nickkk333/nav/types"
+import (
+	"database/sql"
 
-func HasApiToken(token string) bool {
-	sql := `SELECT value FROM nav_api_token WHERE value = ? and disabled = 0`
-	rows, err := DB.Query(sql, token)
+	"github.com/nickkk333/nav/types"
+	"github.com/nickkk333/nav/utils"
+)
+
+// GetApiTokenOwner 按 Token 值查找未停用的 API Token，返回 Token id、所属用户 id 与是否找到。
+// 每个请求都会调用，nav_api_token.value 上有索引
+func GetApiTokenOwner(value string) (int, int, bool) {
+	var id, owner sql.NullInt64
+	err := DB.QueryRow(`SELECT id, owner_id FROM nav_api_token WHERE value = ? AND disabled = 0 LIMIT 1;`, value).Scan(&id, &owner)
 	if err != nil {
-		return false
+		return 0, 0, false
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		return true
-	}
-	return false
+	return int(id.Int64), int(owner.Int64), true
 }
 
-// ==================== 搜索引擎相关操作 ====================
-
-// 获取所有搜索引擎（按排序）
-func GetAllSearchEngines() ([]types.SearchEngine, error) {
-	sql := `SELECT id, name, baseUrl, queryParam, logo, sort, enabled FROM nav_search_engine ORDER BY sort ASC`
-	rows, err := DB.Query(sql)
+// GetUserByID 按 id 取用户（存在时第二个返回值为 true）
+func GetUserByID(id int) (types.User, bool) {
+	var user types.User
+	var (
+		role      sql.NullString
+		unique    sql.NullString
+		createdAt sql.NullInt64
+	)
+	err := DB.QueryRow(`SELECT id, name, password, role, unique_code, created_at FROM nav_user WHERE id = ?;`, id).
+		Scan(&user.Id, &user.Name, &user.Password, &role, &unique, &createdAt)
 	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var engines []types.SearchEngine
-	for rows.Next() {
-		var engine types.SearchEngine
-		err := rows.Scan(&engine.Id, &engine.Name, &engine.BaseUrl, &engine.QueryParam, &engine.Logo, &engine.Sort, &engine.Enabled)
-		if err != nil {
-			return nil, err
+		if err != sql.ErrNoRows {
+			utils.CheckErr(err)
 		}
-		engines = append(engines, engine)
+		return types.User{}, false
 	}
-	return engines, nil
-}
-
-// 获取启用的搜索引擎（按排序）
-func GetEnabledSearchEngines() ([]types.SearchEngine, error) {
-	sql := `SELECT id, name, baseUrl, queryParam, logo, sort, enabled FROM nav_search_engine WHERE enabled = 1 ORDER BY sort ASC`
-	rows, err := DB.Query(sql)
-	if err != nil {
-		return nil, err
+	user.Role = types.RoleUser
+	if role.String == types.RoleAdmin {
+		user.Role = types.RoleAdmin
 	}
-	defer rows.Close()
-
-	var engines []types.SearchEngine
-	for rows.Next() {
-		var engine types.SearchEngine
-		err := rows.Scan(&engine.Id, &engine.Name, &engine.BaseUrl, &engine.QueryParam, &engine.Logo, &engine.Sort, &engine.Enabled)
-		if err != nil {
-			return nil, err
-		}
-		engines = append(engines, engine)
-	}
-	return engines, nil
-}
-
-// 添加搜索引擎
-func AddSearchEngine(engine types.SearchEngine) (int64, error) {
-	// 获取最大排序值
-	var maxSort int
-	err := DB.QueryRow(`SELECT COALESCE(MAX(sort), 0) FROM nav_search_engine`).Scan(&maxSort)
-	if err != nil {
-		return 0, err
-	}
-
-	sql := `INSERT INTO nav_search_engine (name, baseUrl, queryParam, logo, sort, enabled) VALUES (?, ?, ?, ?, ?, ?)`
-	stmt, err := DB.Prepare(sql)
-	if err != nil {
-		return 0, err
-	}
-	defer stmt.Close()
-
-	result, err := stmt.Exec(engine.Name, engine.BaseUrl, engine.QueryParam, engine.Logo, maxSort+1, engine.Enabled)
-	if err != nil {
-		return 0, err
-	}
-
-	return result.LastInsertId()
-}
-
-// 更新搜索引擎
-func UpdateSearchEngine(engine types.SearchEngine) error {
-	sql := `UPDATE nav_search_engine SET name = ?, baseUrl = ?, queryParam = ?, logo = ?, enabled = ? WHERE id = ?`
-	stmt, err := DB.Prepare(sql)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-
-	_, err = stmt.Exec(engine.Name, engine.BaseUrl, engine.QueryParam, engine.Logo, engine.Enabled, engine.Id)
-	return err
-}
-
-// 删除搜索引擎
-func DeleteSearchEngine(id int) error {
-	sql := `DELETE FROM nav_search_engine WHERE id = ?`
-	stmt, err := DB.Prepare(sql)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-
-	_, err = stmt.Exec(id)
-	return err
-}
-
-// 更新搜索引擎排序
-func UpdateSearchEngineSort(sortData []struct {
-	Id   int `json:"id"`
-	Sort int `json:"sort"`
-}) error {
-	tx, err := DB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare(`UPDATE nav_search_engine SET sort = ? WHERE id = ?`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-
-	for _, item := range sortData {
-		_, err = stmt.Exec(item.Sort, item.Id)
-		if err != nil {
-			return err
-		}
-	}
-
-	return tx.Commit()
+	user.UniqueCode = unique.String
+	user.CreatedAt = createdAt.Int64
+	return user, true
 }

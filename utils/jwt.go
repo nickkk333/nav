@@ -1,7 +1,9 @@
 package utils
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -70,7 +72,7 @@ func loadJWTSecret() []byte {
 	return []byte(secret)
 }
 
-// SignJWT 为用户签名一个 JWT：remember 为 true 时 7 天免登录，否则 1 天
+// SignJWT 为用户签名一个登录 JWT：remember 为 true 时 7 天免登录，否则 1 天
 func SignJWT(user types.User, remember bool) (string, error) {
 	ttl := jwtSessionTTL
 	if remember {
@@ -79,19 +81,67 @@ func SignJWT(user types.User, remember bool) (string, error) {
 	claims := jwt.MapClaims{
 		"name": user.Name,
 		"id":   user.Id,
+		"role": user.Role,
 		"exp":  time.Now().Add(ttl).Unix(),
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtSecret)
 }
 
-// SignJWTForAPI 为 API Token 签名一个 JWT
-func SignJWTForAPI(tokenName string, tokenId int) (string, error) {
+// SessionTTL 登录态有效期：与 SignJWT 的保持一致（勾选保持登录 7 天，否则 1 天）
+func SessionTTL(remember bool) time.Duration {
+	if remember {
+		return jwtRememberTTL
+	}
+	return jwtSessionTTL
+}
+
+// APITokenTypeClaim API Token 的类型声明：用来把它和登录 JWT 区分开，
+// 避免 Token 被停用后又被当成登录态解析
+const APITokenTypeClaim = "api"
+
+// apiTokenKey 用「服务端签名密钥 + 用户唯一识别码」派生 API Token 的签名密钥。
+// 唯一识别码创建后不再变化，所以用户修改密码不影响已生成的 Token；
+// 而换了用户（唯一识别码不同）同一个 Token 就验不过，Token 由此与用户绑定
+func apiTokenKey(uniqueCode string) []byte {
+	mac := hmac.New(sha256.New, jwtSecret)
+	mac.Write([]byte("nav-api-token:"))
+	mac.Write([]byte(uniqueCode))
+	return mac.Sum(nil)
+}
+
+// SignAPIToken 为 API Token 签名：tokenId 是 Token 在 nav_api_token 表里的 id，uniqueCode 是所属用户的唯一识别码
+func SignAPIToken(tokenName string, tokenId int, uniqueCode string) (string, error) {
 	claims := jwt.MapClaims{
 		"name": tokenName,
 		"id":   tokenId,
+		"typ":  APITokenTypeClaim,
 		"exp":  time.Now().Add(time.Hour * 24 * 365 * 100).Unix(),
 	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtSecret)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(apiTokenKey(uniqueCode))
+}
+
+// VerifyAPIToken 校验 API Token 是否由该用户的唯一识别码生成；
+// legacy 为 true 时兼容升级前直接用服务端密钥签发的旧 Token
+func VerifyAPIToken(tokenString string, uniqueCode string, legacy bool) bool {
+	keys := [][]byte{apiTokenKey(uniqueCode)}
+	if legacy {
+		keys = append(keys, jwtSecret)
+	}
+	for _, key := range keys {
+		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
+			return key, nil
+		}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+		if err == nil && token.Valid {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAPIToken 判断一个合法的 JWT 是不是 API Token（按类型声明）
+func IsAPIToken(claims jwt.MapClaims) bool {
+	typ, _ := claims["typ"].(string)
+	return typ == APITokenTypeClaim
 }
 
 // ParseJWT 解析并校验 JWT
@@ -101,7 +151,7 @@ func ParseJWT(tokenString string) (*jwt.Token, error) {
 	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 }
 
-// IsLogin 判断当前请求是否已登录
+// IsLogin 判断当前请求是否已登录（只认 Authorization 头里的登录 JWT，不含 API Token）
 func IsLogin(c *gin.Context) bool {
 	rawToken := c.Request.Header.Get("Authorization")
 	if rawToken == "" {
@@ -110,3 +160,7 @@ func IsLogin(c *gin.Context) bool {
 	token, err := ParseJWT(rawToken)
 	return err == nil && token.Valid
 }
+
+// AuthCookieName 登录时写入的 Cookie 名：<img>/<a> 直接引用的图片与附件请求不会带 Authorization 头，
+// 服务端只对 GET 请求接受用这个 Cookie 鉴权
+const AuthCookieName = "nav_token"

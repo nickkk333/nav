@@ -29,9 +29,12 @@ func TestImportBackupMergesProductivity(t *testing.T) {
 		t.Fatal(err)
 	}
 	database.InitDB()
+	InitUserDirs()
+	adminID := database.AdminID()
+	admin := types.Actor{UserID: adminID, IsAdmin: true}
 
 	// 当前数据：便签有内容
-	SaveMemo("当前便签", "simple")
+	SaveMemo(adminID, "当前便签", "simple")
 
 	backup := types.BackupData{
 		Version: 5,
@@ -44,18 +47,18 @@ func TestImportBackupMergesProductivity(t *testing.T) {
 	}
 
 	for round := 1; round <= 2; round++ { // 导入两轮，验证幂等（重复导入不翻倍）
-		if err := ImportBackupData(backup); err != nil {
+		if err := ImportBackupData(admin, backup); err != nil {
 			t.Fatalf("第 %d 轮导入失败: %v", round, err)
 		}
 
 		// 便签：保留当前内容，不被导入内容覆盖
-		if got := GetMemo().Content; got != "当前便签" {
+		if got := GetMemo(adminID).Content; got != "当前便签" {
 			t.Fatalf("第 %d 轮后当前便签应保留为「当前便签」，实际 %q", round, got)
 		}
 
 		// 历史版本：现有版本 + 导入的便签内容 + 版本A/B 各一条（重复的 A 跳过）
 		countByContent := map[string]int{}
-		for _, v := range GetMemoVersions() {
+		for _, v := range GetMemoVersions(adminID) {
 			countByContent[v.Content]++
 		}
 		if countByContent["导入的便签"] != 1 {

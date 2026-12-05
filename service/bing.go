@@ -257,12 +257,13 @@ func ensureBingWallpaperDailyCopy() {
 	logger.LogInfo("每日壁纸副本已更新: %s", dailyPath)
 }
 
-// BingWallpaperHistoryEnabled 是否保留必应壁纸历史（后台「保存必应壁纸」开关，默认关闭）
+// BingWallpaperHistoryEnabled 是否保留必应壁纸历史（后台「保存必应壁纸」开关，默认关闭）。
+// 这是服务器级的全局设置，只有管理员那一份生效
 func BingWallpaperHistoryEnabled() bool {
 	if database.DB == nil {
 		return false
 	}
-	return GetSetting().SaveBingWallpaper
+	return GetSetting(database.AdminID()).SaveBingWallpaper
 }
 
 // bingWallpaperDailyCopyPath 固定副本「每日壁纸.后缀」的路径，不存在时返回 false

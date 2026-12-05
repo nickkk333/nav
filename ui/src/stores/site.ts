@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { fetchList } from '../api'
+import { useAuthStore } from './auth'
 import { setCustomDefaultLogo } from '../utils/check'
 import { DEFAULT_CARDS_PER_ROW } from '../utils/setting'
 import { DEFAULT_CARD_SHOW_DURATION } from '../utils/theme'
@@ -41,6 +42,7 @@ export const useSiteStore = defineStore('site', () => {
     catelogs: [],
     setting: { ...defaultSetting },
     siteConfig: { ...defaultSiteConfig },
+    user: { id: 0, name: '', role: 'user' },
   })
   const loading = ref(false)
 
@@ -61,6 +63,10 @@ export const useSiteStore = defineStore('site', () => {
         catelogs: res?.catelogs ?? [],
         setting,
         siteConfig: { ...defaultSiteConfig, ...(res?.siteConfig ?? {}) },
+        user: res?.user ?? { id: 0, name: '', role: 'user' },
+      }
+      if (data.value.user.id) {
+        useAuthStore().setUser(data.value.user)
       }
       return data.value
     } finally {

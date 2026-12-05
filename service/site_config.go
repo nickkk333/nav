@@ -6,6 +6,7 @@ import (
 	"github.com/nickkk333/nav/database"
 	"github.com/nickkk333/nav/logger"
 	"github.com/nickkk333/nav/types"
+	"github.com/nickkk333/nav/utils"
 )
 
 const (
@@ -26,14 +27,19 @@ func NormalizeCardsPerRow(value int) int {
 	return value
 }
 
-// GetSiteConfig 获取站点展示配置
-func GetSiteConfig() types.SiteConfig {
+// GetSiteConfig 用户的网站配置（无图 / 精简模式、每行数量、后台表格列配置按用户保存）
+func GetSiteConfig(userID int) types.SiteConfig {
+	defaultConfig := types.SiteConfig{Id: 1, NoImageMode: false, CompactMode: false, CardsPerRow: DefaultCardsPerRow}
+	if database.DB == nil {
+		return defaultConfig
+	}
 	row := database.DB.QueryRow(`
 		SELECT id, noImageMode, compactMode, cardsPerRow, adminHiddenColumns
 		FROM nav_site_config
+		WHERE user_id = ?
 		ORDER BY id ASC
 		LIMIT 1;
-		`)
+		`, userID)
 	var (
 		siteConfig         types.SiteConfig
 		noImageMode        sql.NullBool
@@ -42,8 +48,10 @@ func GetSiteConfig() types.SiteConfig {
 		adminHiddenColumns sql.NullString
 	)
 	if err := row.Scan(&siteConfig.Id, &noImageMode, &compactMode, &cardsPerRow, &adminHiddenColumns); err != nil {
-		logger.LogError("获取网站配置失败: %s", err)
-		return types.SiteConfig{Id: 1, NoImageMode: false, CompactMode: false, CardsPerRow: DefaultCardsPerRow}
+		if err != sql.ErrNoRows {
+			logger.LogError("获取网站配置失败: %s", err)
+		}
+		return defaultConfig
 	}
 	siteConfig.NoImageMode = noImageMode.Bool
 	siteConfig.CompactMode = compactMode.Bool
@@ -52,25 +60,27 @@ func GetSiteConfig() types.SiteConfig {
 	return siteConfig
 }
 
-// UpdateSiteConfig 更新站点展示配置。
+// UpdateSiteConfig 更新用户的网站配置。
 // 注意：后台表格隐藏列 adminHiddenColumns 由 UpdateAdminHiddenColumns 单独维护，
 // 避免系统设置表单整包提交时把列配置覆盖掉
-func UpdateSiteConfig(data types.SiteConfig) error {
+func UpdateSiteConfig(userID int, data types.SiteConfig) error {
+	database.EnsureUserRows(userID)
 	_, err := database.DB.Exec(`
 		UPDATE nav_site_config
 		SET noImageMode = ?, compactMode = ?, cardsPerRow = ?
-		WHERE id = (SELECT id FROM nav_site_config ORDER BY id ASC LIMIT 1);
-		`, data.NoImageMode, data.CompactMode, NormalizeCardsPerRow(data.CardsPerRow))
-	return err
+		WHERE id = (SELECT id FROM nav_site_config WHERE user_id = ? ORDER BY id ASC LIMIT 1);
+		`, data.NoImageMode, data.CompactMode, NormalizeCardsPerRow(data.CardsPerRow), userID)
+	return utils.CheckErr(err)
 }
 
-// UpdateAdminHiddenColumns 保存后台表格隐藏列配置（JSON 字符串，已由 handler 校验合法性）。
-// 存服务端全局单条记录，多设备端读取同一份配置
-func UpdateAdminHiddenColumns(hidden string) error {
+// UpdateAdminHiddenColumns 保存用户的后台表格隐藏列配置（JSON 字符串，已由 handler 校验合法性）。
+// 每个用户一份，同一用户的多台设备读取同一份配置实现同步
+func UpdateAdminHiddenColumns(userID int, hidden string) error {
+	database.EnsureUserRows(userID)
 	_, err := database.DB.Exec(`
 		UPDATE nav_site_config
 		SET adminHiddenColumns = ?
-		WHERE id = (SELECT id FROM nav_site_config ORDER BY id ASC LIMIT 1);
-		`, hidden)
-	return err
+		WHERE id = (SELECT id FROM nav_site_config WHERE user_id = ? ORDER BY id ASC LIMIT 1);
+		`, hidden, userID)
+	return utils.CheckErr(err)
 }

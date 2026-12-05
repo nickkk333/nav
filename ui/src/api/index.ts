@@ -16,18 +16,19 @@ http.interceptors.request.use((config) => {
   return config
 })
 
-// 响应拦截器：仅在后台页面登录失效时回到登录页
-// 前台根路径（主页）即使有接口返回 401 也留在原地，不跳登录页
+// 响应拦截器：登录失效（401）时清理登录态并回到登录页
+// 主页、后台都需要登录，所以任何页面收到 401 都统一回登录页，登录成功后跳回原页面
+let redirectingToLogin = false
 http.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error?.response?.status === 401) {
       window.localStorage.removeItem('_token')
-      if (window.location.pathname.startsWith('/admin')) {
-        window.location.href = '/login'
-      } else {
-        // 前台登录态失效：通知页面更新（隐藏便签、退出编辑），不弹「未登录」提示
-        window.dispatchEvent(new Event('nav:unauthorized'))
+      window.localStorage.removeItem('_user')
+      if (!redirectingToLogin && !window.location.pathname.startsWith('/login')) {
+        redirectingToLogin = true
+        const redirect = encodeURIComponent(window.location.pathname + window.location.search)
+        window.location.href = `/login?redirect=${redirect}`
       }
     }
     return Promise.reject(error)
@@ -64,9 +65,15 @@ export const showApiWarning = (err: unknown, fallback = '请求失败') => {
 
 // ==================== 前台接口 ====================
 
-/** 获取前台全部数据 */
+/** 获取前台全部数据（当前用户可见的卡片、分类与设置） */
 export const fetchList = async (): Promise<HomeData> => {
   const { data } = await http.get<ApiResult<HomeData>>('/')
+  return data.data
+}
+
+/** 当前登录用户（前端据此决定显示哪些管理入口） */
+export const fetchMe = async (): Promise<User> => {
+  const { data } = await http.get<ApiResult<User>>('/me')
   return data.data
 }
 
@@ -166,6 +173,18 @@ export const fetchUpdateToolsSort = async (updates: { id: number; sort: number }
   return data
 }
 
+/** 首页拖动排序：只保存到当前用户的个人配置，不影响其他人看到的顺序 */
+export const fetchUpdateUserToolsSort = async (updates: { id: number; sort: number }[]): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>('/user/tools/sort', updates)
+  return data
+}
+
+/** 设置卡片「是否在默认页显示」（管理员改全局默认值，普通用户只改自己的） */
+export const fetchSetToolShowInDefault = async (id: number, showInDefault: boolean): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>(`/user/tool/${id}/showInDefault`, { showInDefault })
+  return data
+}
+
 /** 导出全部数据（工具、分类、搜索引擎、api token），图标只导出图标网址（工具的图片名与搜索引擎的图标不导出） */
 export const fetchExportAll = async (): Promise<BackupData> => {
   const { data } = await http.get<ApiResult<BackupData>>('/admin/exportAll')
@@ -233,7 +252,7 @@ export const fetchUploadImage = async (file: File): Promise<string> => {
 }
 
 // API Token
-export const fetchAddApiToken = async (payload: { name: string }): Promise<ApiResult> => {
+export const fetchAddApiToken = async (payload: { name: string; ownerId?: number }): Promise<ApiResult> => {
   const { data } = await http.post<ApiResult>('/admin/apiToken', payload)
   return data
 }
@@ -241,6 +260,38 @@ export const fetchAddApiToken = async (payload: { name: string }): Promise<ApiRe
 export const fetchDeleteApiToken = async (id: number): Promise<ApiResult> => {
   const { data } = await http.delete<ApiResult>(`/admin/apiToken/${id}`)
   return data
+}
+
+// ==================== 用户管理（仅管理员） ====================
+
+/** 全部用户（含唯一识别码，只有管理员能看） */
+export const fetchGetUsers = async (): Promise<User[]> => {
+  const { data } = await http.get<ApiResult<User[]>>('/admin/users')
+  return data.data || []
+}
+
+/** 创建用户：服务端生成唯一识别码作为初始密码 */
+export const fetchCreateUser = async (name: string): Promise<User> => {
+  const { data } = await http.post<ApiResult<User>>('/admin/users', { name })
+  return data.data
+}
+
+/** 修改用户：用户名 / 密码都是选填，唯一识别码不会变 */
+export const fetchAdminUpdateUser = async (id: number, payload: { name?: string; password?: string }): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>(`/admin/users/${id}`, payload)
+  return data
+}
+
+/** 删除用户及其全部数据 */
+export const fetchDeleteUser = async (id: number): Promise<ApiResult> => {
+  const { data } = await http.delete<ApiResult>(`/admin/users/${id}`)
+  return data
+}
+
+/** 管理员为指定用户生成 API Token（交给该用户在浏览器扩展里使用） */
+export const fetchCreateUserToken = async (id: number, name: string): Promise<Token> => {
+  const { data } = await http.post<ApiResult<Token>>(`/admin/users/${id}/token`, { name })
+  return data.data
 }
 
 // 搜索引擎管理

@@ -879,6 +879,14 @@ body.card-dragging .content.cards .card-box.card-editable {
   color: var(--text-secondary);
 }
 
+.login-tip {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
 .login-back {
   width: 100%;
   margin-top: 12px;
@@ -930,6 +938,14 @@ body.card-dragging .content.cards .card-box.card-editable {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.admin-current-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 .admin-body {

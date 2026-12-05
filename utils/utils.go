@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"fmt"
@@ -155,7 +156,6 @@ func IsImageContentType(contentType string) bool {
 	return strings.HasPrefix(ct, "image/")
 }
 
-
 // imageExt 根据 Content-Type 或 url 后缀推断图片扩展名，无法判断时按 png 处理
 func imageExt(contentType string, imgUrl string) string {
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
@@ -229,7 +229,7 @@ func exeDir() string {
 	return dir
 }
 
-// FilesDir 返回用户文件的根目录（便签附件、必应壁纸）：
+// FilesDir 返回用户文件的根目录（每个用户一个子目录、必应壁纸）：
 // 默认跟随 DataDir；设置环境变量 NAV_FILES_DIR 可覆盖
 // （飞牛OS 原生安装时默认指向共享目录，也可在安装向导里指定宿主机路径）
 func FilesDir() string {
@@ -247,10 +247,45 @@ func PathExistsOrCreate(path string) {
 	os.MkdirAll(path, os.ModePerm)
 }
 
+// NowMillis 当前时间的毫秒时间戳（与前端 Date.now() 一致）
+func NowMillis() int64 {
+	return time.Now().UnixMilli()
+}
+
 func GenerateId() int {
 	// 生成一个随机 id
 	id := int(time.Now().Unix())
 	return id
+}
+
+// uniqueCodeAlphabet 唯一识别码字符集：去掉了容易看错的 0/O、1/I/L，方便管理员口头转述
+const uniqueCodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+// UniqueCodeLength 唯一识别码长度
+const UniqueCodeLength = 12
+
+// GenerateUniqueCode 生成用户的唯一识别码：创建用户时生成一次，之后不再变化。
+// 它同时作为初始密码，并参与派生该用户 API Token 的签名密钥；使用加密安全随机数
+func GenerateUniqueCode() (string, error) {
+	// 拒绝采样：直接取模会让排在前面的字符出现概率略高
+	max := 255 - 255%len(uniqueCodeAlphabet)
+	buf := make([]byte, UniqueCodeLength*2)
+	out := make([]byte, 0, UniqueCodeLength)
+	for len(out) < UniqueCodeLength {
+		if _, err := rand.Read(buf); err != nil {
+			return "", err
+		}
+		for _, b := range buf {
+			if int(b) >= max {
+				continue
+			}
+			out = append(out, uniqueCodeAlphabet[int(b)%len(uniqueCodeAlphabet)])
+			if len(out) == UniqueCodeLength {
+				break
+			}
+		}
+	}
+	return string(out), nil
 }
 
 // bcryptCost 密码哈希强度：10 是安全与性能的常用平衡点（单次约 60~100ms）

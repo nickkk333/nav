@@ -18,7 +18,7 @@
           @change="handleSetCurrTag"
         />
         <div v-if="editMode" class="edit-mode-bar">
-          <span class="edit-mode-text">设置模式：拖动卡片排序，点击卡片右上角 × 删除</span>
+          <span class="edit-mode-text">设置模式：拖动卡片排序；点右上角 × 删除自己的卡片，共享卡片只从你的默认页移除</span>
           <button type="button" class="edit-mode-done" @click="exitEditMode">完成</button>
         </div>
       </div>
@@ -44,7 +44,7 @@
                 :is-searching="isSearching"
                 :no-image-mode="siteConfig.noImageMode"
                 :compact-mode="siteConfig.compactMode"
-                :editable="canEdit && manageableIds.has(item.tool.id)"
+                :editable="canEdit && item.tool.id > 0"
                 :edit-mode="editMode"
                 @click="handleCardClick"
                 @contextmenu="handleCardContextMenu"
@@ -65,7 +65,7 @@
         <AdminLink v-if="showAdmin" />
       </div>
     </div>
-    <!-- 卡片右键菜单：只提供一个「设置」入口，避免和浏览器菜单混在一起 -->
+    <!-- 卡片右键菜单：设置 + 是否在默认页显示 -->
     <Teleport to="body">
       <div
         v-if="cardMenu.visible"
@@ -77,6 +77,15 @@
         <button type="button" class="card-context-menu-item" @click="enterEditMode">
           <el-icon><Setting /></el-icon>
           <span>设置</span>
+        </button>
+        <button
+          v-if="cardMenu.tool"
+          type="button"
+          class="card-context-menu-item"
+          @click="handleMenuToggleDefault"
+        >
+          <el-icon><View v-if="!cardMenu.tool.showInDefault" /><Hide v-else /></el-icon>
+          <span>{{ cardMenu.tool.showInDefault ? '从默认页移除' : '在默认页显示' }}</span>
         </button>
       </div>
     </Teleport>
@@ -95,10 +104,17 @@ import Loading from '../components/Loading.vue'
 import ProductivityDock from '../components/productivity/ProductivityDock.vue'
 import { isTypingContext } from '../utils/keyboard'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Setting } from '@element-plus/icons-vue'
-import { fetchBingWallpaperTitle, fetchDeleteTool, fetchUpdateToolsSort, showApiError } from '../api'
+import { Hide, Setting, View } from '@element-plus/icons-vue'
+import {
+  fetchBingWallpaperTitle,
+  fetchDeleteTool,
+  fetchSetToolShowInDefault,
+  fetchUpdateUserToolsSort,
+  showApiError,
+} from '../api'
 import { useCardSortable } from '../composables/useCardSortable'
 import { useSiteStore } from '../stores/site'
+import { useAuthStore } from '../stores/auth'
 import { displayCatelog, isLogin } from '../utils/check'
 import { multiSearch, pinyinReady } from '../utils/match'
 import { generateSearchEngineCards, getDefaultSearchEngineUrl } from '../utils/searchEngine'
@@ -114,14 +130,17 @@ import { memoExpanded } from '../utils/memoWindow'
 import type { Tool } from '../types'
 
 const site = useSiteStore()
+const auth = useAuthStore()
 
-const DEFAULT_TAG = '默认'
-const ADMIN_TAG = '管理后台'
+/** 「默认」标签的 id（0 表示默认栏：按分类分组展示「在默认页显示」的卡片） */
+const DEFAULT_TAG_ID = 0
+/** 上次选中的分类保存在本地，按分类 id 存（老版本的按名称存的 tag 不再使用） */
+const TAG_STORAGE_KEY = 'tagId'
 
 const searchText = ref('')
 const searchString = ref('')
-// 当前选中的分类标签（顶部分类导航）；导航被后台隐藏时固定为「默认」
-const currTag = ref(DEFAULT_TAG)
+// 当前选中的分类标签 id（顶部分类导航）；导航被后台隐藏时固定为默认栏
+const currTag = ref<number>(DEFAULT_TAG_ID)
 // 搜索框提示语（置灰 placeholder）：默认提示，背景使用必应壁纸时换成当天壁纸的图片描述
 const searchPlaceholder = ref('按任意键直接开始搜索')
 const engineCards = ref<Tool[]>([])
@@ -129,7 +148,6 @@ const loading = ref(true)
 
 // 搜索框有内容时临时显示内容（卡片），不隐藏
 const hasSearchText = computed(() => searchText.value.trim().length > 0)
-// 便签展开时搜索框只作纯网页搜索：输入不过滤卡片、回车不打开工具卡片
 
 // ==================== 首页卡片自动隐藏 ====================
 /** 鼠标移动后是否正处于「临时显示卡片」的持续时间内 */
@@ -293,7 +311,7 @@ const showAdmin = computed(() => setting.value.hideAdmin !== true)
 
 // ==================== 首页管理（登录后可用：分类内拖拽排序 / 右键删除） ====================
 
-/** 登录后首页卡片支持右键设置、设置模式里拖拽排序与删除，未登录时保持只读 */
+/** 登录后首页卡片支持右键设置、设置模式里拖拽排序与删除（主页本身就需要登录） */
 const canEdit = ref(isLogin())
 /**
  * 首页设置模式：卡片右键 → 设置 进入。
@@ -302,12 +320,6 @@ const canEdit = ref(isLogin())
 const editMode = ref(false)
 /** 搜索结果是临时的（还包含搜索引擎虚拟卡片），搜索时不参与拖拽排序 */
 const canSort = computed(() => canEdit.value && editMode.value && !isSearching.value)
-
-/** 前台接口返回 401（登录失效）：静默退出编辑与便签，不弹「未登录」提示 */
-const onUnauthorized = () => {
-  canEdit.value = false
-  editMode.value = false
-}
 
 /** 便签是私人数据（后端接口需要登录），未登录时不显示入口 */
 const showMemo = computed(() => canEdit.value && setting.value.hideMemo !== true)
@@ -338,11 +350,11 @@ const gridStyle = computed<CSSProperties>(() => ({
   '--cards-per-row-sm': String(Math.min(cardsPerRow.value, 2)),
 }))
 
-/** 默认标签 + 所有分类 */
-const tags = computed(() => {
-  const list = (site.data.catelogs ?? []).filter((tag) => tag !== DEFAULT_TAG)
-  return [DEFAULT_TAG, ...list]
-})
+/** 默认标签 + 所有分类（分类按接口下发的顺序，共享分类在前、自己的在后） */
+const tags = computed(() => [
+  { id: DEFAULT_TAG_ID, name: '默认' },
+  ...(site.data.catelogs ?? []).map((cate) => ({ id: cate.id, name: cate.name })),
+])
 
 /** 过滤后的工具卡片（不含搜索引擎虚拟卡片）：用于卡片展示与「回车打开第一个工具卡片」 */
 const localToolResults = computed<Tool[]>(() => {
@@ -352,12 +364,12 @@ const localToolResults = computed<Tool[]>(() => {
   const searching = isSearching.value
   return tools.filter((item) => {
     // 搜索时在所有工具中查找；未搜索时按当前分类过滤：
-    // 「默认」分类（或分类导航隐藏）展示全部卡片，其他分类只展示该分类下的卡片
+    // 「默认」栏只展示设置了「在默认页显示」的卡片，其他分类展示该分类下的全部卡片
     if (!searching) {
-      if (!showCatelogNav.value || currTag.value === DEFAULT_TAG) {
-        return true
+      if (!showCatelogNav.value || currTag.value === DEFAULT_TAG_ID) {
+        return item.showInDefault !== false
       }
-      return item.catelog === currTag.value
+      return item.catelogId === currTag.value
     }
     return (
       multiSearch(item.name, searchString.value) ||
@@ -412,13 +424,13 @@ interface CardGroup {
 }
 
 /** 默认栏（默认标签且未搜索）需要按分类分组展示 */
-const groupByCatelog = computed(() => !isSearching.value && currTag.value === DEFAULT_TAG)
+const groupByCatelog = computed(() => !isSearching.value && currTag.value === DEFAULT_TAG_ID)
 
 /**
  * 默认栏按分类顺序分组：同一分类的工具排在一起，不同分类各占一块并用 “---分类名---” 分隔栏区分
  * （每组单独换行，块与块之间的距离由样式中的 --cards-group-gap 加大）。
- * 分类顺序以接口返回的 catelogs（后台排序后的顺序）为准；
- * 不在分类列表中的工具（例如未分类）统一追加到最后。
+ * 分类顺序以接口返回的 catelogs（共享分类在前、自己的在后，各自按排序值）为准；
+ * 不在分类列表中的工具（例如未分类，或所在共享分类被管理员隐藏）统一追加到最后。
  */
 const cardGroups = computed<CardGroup[]>(() => {
   const list = filteredData.value
@@ -430,11 +442,11 @@ const cardGroups = computed<CardGroup[]>(() => {
   }
 
   const catelogs = site.data.catelogs ?? []
-  const groups = new Map<string, Tool[]>()
-  catelogs.forEach((name) => groups.set(name, []))
+  const groups = new Map<number, Tool[]>()
+  catelogs.forEach((cate) => groups.set(cate.id, []))
   const rest: Tool[] = []
   list.forEach((tool) => {
-    const group = groups.get(tool.catelog)
+    const group = groups.get(tool.catelogId)
     if (group) {
       group.push(tool)
     } else {
@@ -443,25 +455,25 @@ const cardGroups = computed<CardGroup[]>(() => {
   })
 
   const result: CardGroup[] = []
-  const appendGroup = (name: string, tools: Tool[]) => {
+  const appendGroup = (key: string, name: string, tools: Tool[]) => {
     // 空分类不渲染，避免产生多余的分隔栏与组间距
     if (!tools.length) {
       return
     }
-    result.push({ key: `${result.length}-${name}`, name, items: toItems(tools) })
+    result.push({ key: `${result.length}-${key}`, name, items: toItems(tools) })
   }
-  groups.forEach((tools, name) => appendGroup(name, tools))
-  appendGroup('未分类', rest)
+  groups.forEach((tools, id) => {
+    const cate = catelogs.find((item) => item.id === id)
+    appendGroup(`cate-${id}`, cate?.name ?? '', tools)
+  })
+  appendGroup('uncategorized', '未分类', rest)
   return result
 })
 
 // ==================== 首页设置（登录后可用：右键设置 / 设置模式内拖动排序与删除） ====================
 
-/** 首页全部工具（服务端已按排序值升序返回） */
+/** 首页全部工具（服务端已按当前用户的顺序返回） */
 const tools = computed<Tool[]>(() => site.data.tools ?? [])
-
-/** 真实工具 id 集合：搜索引擎虚拟卡片、内置跳转卡片不参与设置与删除 */
-const manageableIds = computed(() => new Set(tools.value.map((tool) => tool.id)))
 
 /** 各分组容器：分组 key -> DOM 元素，拖拽只在分组内部进行 */
 const groupEls = new Map<string, HTMLElement>()
@@ -485,21 +497,9 @@ const applyToolsSort = (updates: { id: number; sort: number }[]) => {
 }
 
 /**
- * 计算拖拽后要提交的排序数据：
- * 优先把该分组原有的排序值按从小到大依次分配给新顺序（只改该分组，其他分类不受影响）；
- * 分组内排序值有重复时（例如手工改过数据库）改用整表顺序重排成 1 开始依次递增，保证新顺序能保存下来。
+ * 分组内拖拽结束：先按新顺序刷新本地，再把该分组的顺序保存为当前用户的个人配置
+ * （只影响自己的首页，不改变其他用户看到的顺序；分类之间互不影响，所以把分组内的顺序写成 1..n 即可）
  */
-const buildSortUpdates = (order: Tool[], values: number[]) => {
-  if (new Set(values).size === values.length) {
-    return order.map((tool, index) => ({ id: tool.id, sort: values[index] }))
-  }
-  const ids = new Set(order.map((tool) => tool.id))
-  const queue = [...order]
-  const list = tools.value.map((tool) => (ids.has(tool.id) ? (queue.shift() as Tool) : tool))
-  return list.map((tool, index) => ({ id: tool.id, sort: index + 1 }))
-}
-
-/** 分组内拖拽结束：先按新顺序刷新本地，再把该分组的排序提交到服务端 */
 const persistSort = async (key: string, oldIndex: number, newIndex: number) => {
   const group = cardGroups.value.find((item) => item.key === key)
   if (!group) {
@@ -512,11 +512,10 @@ const persistSort = async (key: string, oldIndex: number, newIndex: number) => {
   }
   order.splice(newIndex, 0, moved)
 
-  const values = group.items.map((item) => item.tool.sort ?? 0).sort((a, b) => a - b)
-  const updates = buildSortUpdates(order, values)
+  const updates = order.map((tool, index) => ({ id: tool.id, sort: index + 1 }))
   applyToolsSort(updates)
   try {
-    await fetchUpdateToolsSort(updates)
+    await fetchUpdateUserToolsSort(updates)
     ElMessage({ message: '排序已更新', type: 'success', grouping: true, duration: 1200 })
   } catch (error) {
     showApiError(error, '排序更新失败')
@@ -533,8 +532,13 @@ useCardSortable({
   onEnd: persistSort,
 })
 
-/** 卡片右键菜单：位置 + 显示状态 */
-const cardMenu = ref({ visible: false, x: 0, y: 0 })
+/** 卡片右键菜单：位置 + 显示状态 + 当前操作的卡片 */
+const cardMenu = ref<{ visible: boolean; x: number; y: number; tool: Tool | null }>({
+  visible: false,
+  x: 0,
+  y: 0,
+  tool: null,
+})
 
 const closeCardMenu = () => {
   cardMenu.value.visible = false
@@ -553,43 +557,78 @@ const exitEditMode = () => {
   editMode.value = false
 }
 
-/** 右键卡片弹出「设置」按钮；未登录或虚拟卡片保留浏览器默认菜单 */
+/** 右键卡片弹出「设置」；未登录或虚拟卡片保留浏览器默认菜单 */
 const handleCardContextMenu = (tool: Tool, event: MouseEvent) => {
-  if (!canEdit.value || !manageableIds.value.has(tool.id)) {
+  if (!canEdit.value || tool.id <= 0) {
     return
   }
   // 双保险：确保弹出的是自定义「设置」菜单，而不是浏览器原生菜单
   event.preventDefault()
-  // 菜单约 120x44，贴近窗口边缘时向内收，避免被裁掉
+  // 菜单约 150x84，贴近窗口边缘时向内收，避免被裁掉
   cardMenu.value = {
     visible: true,
-    x: Math.min(event.clientX, window.innerWidth - 128),
-    y: Math.min(event.clientY, window.innerHeight - 52),
+    x: Math.min(event.clientX, window.innerWidth - 168),
+    y: Math.min(event.clientY, window.innerHeight - 92),
+    tool,
   }
 }
 
-/** 点击删除角标：先给出删除提示，确认后再删除 */
+/** 自己的卡片（或管理员）可以永久删除；管理员共享的卡片只能从自己的默认页移除 */
+const isOwnTool = (tool: Tool) => auth.isAdmin || (auth.user ? tool.ownerId === auth.user.id : false)
+
+/** 点击删除角标：自己的卡片永久删除（确认后不可恢复），共享卡片只从自己的默认页移除 */
 const handleDeleteCard = async (tool: Tool) => {
-  if (!canEdit.value || !manageableIds.value.has(tool.id)) {
+  if (!canEdit.value || tool.id <= 0) {
     return
   }
+  const own = isOwnTool(tool)
   try {
-    await ElMessageBox.confirm(`确定删除「${tool.name}」吗？删除后不可恢复。`, '删除卡片', {
-      type: 'warning',
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-    })
+    if (own) {
+      await ElMessageBox.confirm(`确定删除「${tool.name}」吗？删除后不可恢复。`, '删除卡片', {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+      })
+    } else {
+      await ElMessageBox.confirm(
+        `「${tool.name}」是管理员共享的卡片，不能删除。要把它从你的首页默认分类移除吗？（只对你生效，不会影响其他用户，可在「工具管理」里恢复）`,
+        '从默认页移除',
+        { type: 'warning', confirmButtonText: '移除', cancelButtonText: '取消' }
+      )
+    }
   } catch {
-    // 取消删除
+    // 取消
     return
   }
   try {
-    await fetchDeleteTool(tool.id)
-    // 用剩余工具覆盖本地列表，界面立即去掉这张卡片
-    site.setTools(tools.value.filter((item) => item.id !== tool.id))
-    ElMessage.success('删除成功')
+    if (own) {
+      await fetchDeleteTool(tool.id)
+      site.setTools(tools.value.filter((item) => item.id !== tool.id))
+      ElMessage.success('删除成功')
+    } else {
+      await fetchSetToolShowInDefault(tool.id, false)
+      site.setTools(tools.value.map((item) => (item.id === tool.id ? { ...item, showInDefault: false } : item)))
+      ElMessage.success('已从你的默认页移除')
+    }
   } catch (error) {
-    showApiError(error, '删除失败')
+    showApiError(error, own ? '删除失败' : '操作失败')
+  }
+}
+
+/** 右键菜单：切换当前卡片是否在默认页显示（普通用户只影响自己，管理员改的是共享卡片的默认值） */
+const handleMenuToggleDefault = async () => {
+  const tool = cardMenu.value.tool
+  closeCardMenu()
+  if (!tool) {
+    return
+  }
+  const next = !tool.showInDefault
+  try {
+    await fetchSetToolShowInDefault(tool.id, next)
+    site.setTools(tools.value.map((item) => (item.id === tool.id ? { ...item, showInDefault: next } : item)))
+    ElMessage.success(next ? '已在默认页显示' : '已从默认页移除')
+  } catch (error) {
+    showApiError(error, '操作失败')
   }
 }
 
@@ -630,7 +669,7 @@ const onSearchInput = (value: string) => {
     return
   }
   if (value && value.trim() !== '') {
-    currTag.value = DEFAULT_TAG
+    currTag.value = DEFAULT_TAG_ID
     searchString.value = value.trim()
   } else {
     resetSearch()
@@ -641,9 +680,11 @@ const resetSearch = (notSetTag = false) => {
   searchText.value = ''
   searchString.value = ''
   if (!showCatelogNav.value || notSetTag) return
-  const tagInLocalStorage = window.localStorage.getItem('tag')
-  if (tagInLocalStorage && tagInLocalStorage !== '' && tagInLocalStorage !== ADMIN_TAG) {
-    currTag.value = tagInLocalStorage
+  const savedTag = Number(window.localStorage.getItem(TAG_STORAGE_KEY))
+  if ((site.data.catelogs ?? []).some((cate) => cate.id === savedTag)) {
+    currTag.value = savedTag
+  } else {
+    currTag.value = DEFAULT_TAG_ID
   }
 }
 
@@ -661,14 +702,14 @@ watch(memoExpanded, (expanded) => {
 // 后台开启「隐藏分类导航」时回到默认栏，避免停留在不可见的分类过滤状态
 watch(showCatelogNav, (visible) => {
   if (!visible) {
-    currTag.value = DEFAULT_TAG
+    currTag.value = DEFAULT_TAG_ID
   }
 })
 
-const handleSetCurrTag = (tag: string) => {
+const handleSetCurrTag = (tag: number) => {
   currTag.value = tag
-  if (tag !== ADMIN_TAG) {
-    window.localStorage.setItem('tag', tag)
+  if (tag !== DEFAULT_TAG_ID) {
+    window.localStorage.setItem(TAG_STORAGE_KEY, String(tag))
   }
   resetSearch(true)
 }
@@ -749,36 +790,33 @@ const applySiteMeta = () => {
   // 设置里可能存的是相对文件名（favicon.ico），补上根路径，避免在子路由下解析成子路径
   const toSrc = (url: string) => (url && !/^(https?:|data:|\/)/i.test(url) ? `/${url}` : url)
   const favicon = toSrc(setting.value.favicon) || '/favicon.ico'
-  // 192 图标由上传的 logo 自动生成（正方形、体积小）；还是内置默认值时退回网站 logo 本身
-  const logo192 = toSrc(setting.value.logo192)
-  const icon = logo192 && !/\/logo192\.png$/i.test(logo192) ? logo192 : favicon
 
   // index.html 里预置了多条 rel=icon，浏览器会优先用声明了尺寸的那条，
   // 只改第一条会导致换 logo 后 tab 图标不变，所以整组重建
   document.querySelectorAll<HTMLLinkElement>("link[rel~='icon']").forEach((link) => link.remove())
   const link = document.createElement('link')
   link.rel = 'icon'
-  if (/\.png(\?|$)/i.test(icon)) {
+  if (/\.png(\?|$)/i.test(favicon)) {
     link.type = 'image/png'
   }
-  link.href = icon
+  link.href = favicon
   document.head.appendChild(link)
 }
 
 const init = async () => {
   loading.value = true
-  // 登录状态决定首页是否提供拖拽排序 / 右键删除
+  // 主页同样需要登录，能打开首页时一定已登录
   canEdit.value = isLogin()
   try {
-    await site.load()
-    initServerJumpTargetConfig(site.data.setting)
-    // 配色主题由管理页系统配置统一下发，覆盖首屏的本地缓存值
-    setColorTheme(site.data.setting.colorTheme)
+    const data = await site.load()
+    initServerJumpTargetConfig(data.setting)
+    // 配色主题由当前用户的设置下发，覆盖首屏的本地缓存值
+    setColorTheme(data.setting.colorTheme)
     // 分类导航被后台隐藏时不恢复上次选中的分类，避免停留在不可见的过滤状态
     if (showCatelogNav.value) {
-      const tagInLocalStorage = window.localStorage.getItem('tag')
-      if (tagInLocalStorage && (site.data.catelogs ?? []).includes(tagInLocalStorage)) {
-        currTag.value = tagInLocalStorage
+      const savedTag = Number(window.localStorage.getItem(TAG_STORAGE_KEY))
+      if ((data.catelogs ?? []).some((cate) => cate.id === savedTag)) {
+        currTag.value = savedTag
       }
     }
     applySiteMeta()
@@ -812,8 +850,6 @@ onMounted(() => {
   window.addEventListener('pointerdown', onGlobalPointerDown)
   window.addEventListener('scroll', onGlobalScroll, true)
   window.addEventListener('keydown', onGlobalKeydown)
-  // 登录态失效（接口 401）时静默收起便签与编辑状态
-  window.addEventListener('nav:unauthorized', onUnauthorized)
 })
 onBeforeUnmount(() => {
   clearCardsTimer()
@@ -826,7 +862,5 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onGlobalPointerDown)
   window.removeEventListener('scroll', onGlobalScroll, true)
   window.removeEventListener('keydown', onGlobalKeydown)
-  window.removeEventListener('nav:unauthorized', onUnauthorized)
 })
 </script>
-

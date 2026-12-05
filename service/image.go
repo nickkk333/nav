@@ -20,9 +20,9 @@ import (
 // gstaticFaviconSize gstatic 图标接口请求的图标尺寸（goscraper 抓不到图标时的兜底）
 const gstaticFaviconSize = 128
 
-// imgCacheDir 外链图标缓存目录（图片出库：内容存文件不存数据库，避免 base64 撑大 nav.db）
-// 与 images 同级，位于数据目录下（NAV_DATA_DIR，默认 ./data）
-var imgCacheDir = filepath.Join(utils.DataDir(), "imgcache")
+// imgCacheSubDir 外链图标缓存在用户数据目录下的子目录
+// （图片出库：内容存文件不存数据库，避免 base64 撑大 nav.db）
+const imgCacheSubDir = "imgcache"
 
 // normalizeSiteUrl 补全站点地址：没有协议（例如 example.com）时补上 http://
 // goscraper 抓取与 gstatic 接口都需要带协议、带域名的地址
@@ -78,40 +78,46 @@ func getIcon(rawUrl string) string {
 	return icon
 }
 
-// imgCachePath 外链图标缓存的文件路径：url 的 sha256 作文件名（无需扩展名，类型按内容嗅探）
-func imgCachePath(rawUrl string) string {
+// imgCacheName 外链图标缓存的文件名：url 的 sha256（无需扩展名，类型按内容嗅探）
+func imgCacheName(rawUrl string) string {
 	sum := sha256.Sum256([]byte(rawUrl))
-	return filepath.Join(imgCacheDir, hex.EncodeToString(sum[:]))
+	return hex.EncodeToString(sum[:])
 }
 
-// writeImgCache 把图片内容写入文件缓存
-func writeImgCache(rawUrl string, data []byte) error {
+// writeImgCache 把图片内容写入该用户的文件缓存
+func writeImgCache(uid int, rawUrl string, data []byte) error {
 	if len(data) == 0 {
 		return fmt.Errorf("图片内容为空")
 	}
-	utils.PathExistsOrCreate(imgCacheDir)
-	return os.WriteFile(imgCachePath(rawUrl), data, 0o644)
+	dir := UserImgCacheDir(uid)
+	utils.PathExistsOrCreate(dir)
+	return os.WriteFile(filepath.Join(dir, imgCacheName(rawUrl)), data, 0o644)
 }
 
-// GetCachedImg 读取外链图标的本地文件缓存，没有时返回 nil
+// GetCachedImg 读取外链图标的本地文件缓存，没有时返回 nil。
+// 先读该用户数据目录里的缓存，管理员找不到时回落到升级前的旧位置（见 userFile）。
 // 缓存没有（外链没下载成功、图标地址失效等）时由调用方（GetLogoImgHandler）按 404 返回，
 // 前台 <img> 会触发 error 事件并显示名称首字符；这里不能返回内置的灰圈占位图，
 // 否则前台会以为图片加载成功，把占位图当成网站图标显示
-func GetCachedImg(rawUrl string) []byte {
+func GetCachedImg(uid int, rawUrl string) []byte {
 	if strings.TrimSpace(rawUrl) == "" {
 		return nil
 	}
-	data, err := os.ReadFile(imgCachePath(rawUrl))
-	if err != nil || len(data) == 0 {
+	path := sharedFile(uid, imgCacheSubDir, imgCacheName(rawUrl))
+	if path == "" {
 		// 文件缓存没有时回落读老版本的 nav_img 表（迁移失败留下的行），读到就顺手搬到文件
-		return readLegacyImgCache(rawUrl)
+		return readLegacyImgCache(uid, rawUrl)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return readLegacyImgCache(uid, rawUrl)
 	}
 	return data
 }
 
 // readLegacyImgCache 读老版本存在 nav_img 表里的 base64 图片（出库迁移未完成时的兜底）
 // 读到内容就地搬到文件缓存，让后续读取直接走磁盘
-func readLegacyImgCache(rawUrl string) []byte {
+func readLegacyImgCache(uid int, rawUrl string) []byte {
 	if !database.TableExists("nav_img") {
 		return nil
 	}
@@ -128,15 +134,15 @@ func readLegacyImgCache(rawUrl string) []byte {
 		logger.LogError("老图片缓存解码失败（url=%s）: %s", rawUrl, err)
 		return nil
 	}
-	if err := writeImgCache(rawUrl, data); err != nil {
+	if err := writeImgCache(uid, rawUrl, data); err != nil {
 		logger.LogError("老图片缓存搬移到文件失败（url=%s）: %s", rawUrl, err)
 	}
 	return data
 }
 
-// UpdateImg 下载外链图标并写入文件缓存（图片出库：不再写 nav_img 表）
+// UpdateImg 下载外链图标并写入该用户的文件缓存（图片出库：不再写 nav_img 表）。
 // 已有缓存时跳过；本地保存的图片（/api/uploadedImage/）直接读磁盘，无需缓存
-func UpdateImg(url1 string) {
+func UpdateImg(uid int, url1 string) {
 	// logo 为空时不需要缓存（前台会用名称首字符占位）
 	if strings.TrimSpace(url1) == "" {
 		return
@@ -145,7 +151,7 @@ func UpdateImg(url1 string) {
 	if LocalImageName(url1) != "" {
 		return
 	}
-	if _, err := os.Stat(imgCachePath(url1)); err == nil {
+	if sharedFile(uid, imgCacheSubDir, imgCacheName(url1)) != "" {
 		return // 已有缓存
 	}
 	data, _, err := utils.DownloadImage(url1)
@@ -153,29 +159,37 @@ func UpdateImg(url1 string) {
 		logger.LogError("下载图标缓存失败（%s）: %s", url1, err)
 		return
 	}
-	if err := writeImgCache(url1, data); err != nil {
+	if err := writeImgCache(uid, url1, data); err != nil {
 		logger.LogError("保存图标缓存失败（%s）: %s", url1, err)
 	}
 }
 
-// RemoveCachedImgIfUnused 没有别的工具引用该图标网址时，删除它的文件缓存
+// RemoveCachedImgIfUnused 没有同一数据目录里的其他工具引用该图标网址时，删除它的文件缓存
 // （删除工具时调用，等价于老实现里按 url 删 nav_img 行，且多了引用检查，避免误删共享缓存）
-func RemoveCachedImgIfUnused(rawUrl string) {
+func RemoveCachedImgIfUnused(uid int, rawUrl string) {
 	rawUrl = strings.TrimSpace(rawUrl)
 	// 本地图片文件由 RemoveToolLogoIfUnused 负责，不在这里处理
 	if rawUrl == "" || LocalImageName(rawUrl) != "" {
 		return
 	}
+	// 只看同一数据目录里的工具（uid 对应的归属）：别人的工具用的是他自己目录里的缓存
 	var count int
-	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_table WHERE logo = ?;`, rawUrl).Scan(&count); err != nil {
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_table WHERE owner_id = ? AND logo = ?;`,
+		ownerIDOfDir(uid), rawUrl).Scan(&count); err != nil {
 		utils.CheckErr(err)
 		return
 	}
 	if count > 0 {
 		return // 还有别的工具在用这张缓存
 	}
-	if err := os.Remove(imgCachePath(rawUrl)); err != nil && !os.IsNotExist(err) {
-		logger.LogError("删除图标缓存失败（%s）: %s", rawUrl, err)
+	paths := []string{filepath.Join(UserImgCacheDir(uid), imgCacheName(rawUrl))}
+	if uid == database.AdminID() {
+		paths = append(paths, filepath.Join(legacyPath(imgCacheSubDir), imgCacheName(rawUrl)))
+	}
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			logger.LogError("删除图标缓存失败（%s）: %s", rawUrl, err)
+		}
 	}
 }
 
@@ -188,13 +202,15 @@ func CachedImgContentType(rawUrl string, data []byte) string {
 	return utils.GetMIME(utils.GetSuffixFromUrl(strings.Split(rawUrl, "?")[0]))
 }
 
-// MigrateImgCacheToFiles 图片出库：把老版本存在 nav_img 表里的 base64 图片搬到文件缓存，
+// MigrateImgCacheToFiles 图片出库：把老版本存在 nav_img 表里的 base64 图片搬到文件缓存
+// （老表里的图标都属于升级前的管理员，搬到管理员的数据目录），
 // 全部搬完后删表并 VACUUM 回收空间（base64 有 33% 膨胀，是 nav.db 变大的主要来源之一）；
 // 有搬不动的（内容损坏等）就保留表，下次启动重试，读取侧见 GetCachedImg 的老表兜底
 func MigrateImgCacheToFiles() {
 	if !database.TableExists("nav_img") {
 		return // 新装的库没有这张表
 	}
+	uid := database.AdminID()
 	rows, err := database.DB.Query("SELECT url, value FROM nav_img;")
 	if err != nil {
 		utils.CheckErr(err)
@@ -220,7 +236,7 @@ func MigrateImgCacheToFiles() {
 			okAll = false
 			continue
 		}
-		if err := writeImgCache(raw, data); err != nil {
+		if err := writeImgCache(uid, raw, data); err != nil {
 			logger.LogError("老图片缓存写入文件失败（url=%s）: %s", raw, err)
 			okAll = false
 			continue

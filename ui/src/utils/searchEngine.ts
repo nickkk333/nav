@@ -15,6 +15,7 @@ const defaultEngines: SearchEngine[] = [
     logo: '/baidu.ico',
     sort: 1,
     enabled: true,
+    ownerId: 0,
   },
   {
     id: 2,
@@ -24,6 +25,7 @@ const defaultEngines: SearchEngine[] = [
     logo: '/bing.ico',
     sort: 2,
     enabled: true,
+    ownerId: 0,
   },
   {
     id: 3,
@@ -33,6 +35,7 @@ const defaultEngines: SearchEngine[] = [
     logo: '/google.ico',
     sort: 3,
     enabled: true,
+    ownerId: 0,
   },
 ]
 
@@ -81,7 +84,10 @@ export const generateSearchEngineCards = async (searchString: string): Promise<T
         logoName: '',
         // 图标缺失或加载失败时用引擎名首字符占位（卡片名是「使用 xxx 搜索」，直接用会一直是「使」）
         logoText: engine.name,
-        catelog: '默认',
+        catelog: '',
+        catelogId: 0,
+        ownerId: 0,
+        showInDefault: true,
         sort: engine.sort,
         hide: false,
       }))

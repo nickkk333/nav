@@ -4,10 +4,12 @@
       <template #header>修改用户信息</template>
       <el-form ref="userFormRef" v-loading="loading" :model="userForm" :rules="userRules" label-width="140px">
         <el-form-item label="用户名" prop="name">
-          <el-input v-model="userForm.name" placeholder="请输入新用户名" />
+          <el-input v-model="userForm.name" :disabled="!isAdmin" placeholder="请输入新用户名" />
+          <div v-if="!isAdmin" class="form-tip">用户名由管理员维护；忘记密码请联系管理员重置</div>
         </el-form-item>
         <el-form-item label="密码" prop="password">
           <el-input v-model="userForm.password" type="password" show-password placeholder="请输入新密码" />
+          <div v-if="!isAdmin" class="form-tip">修改密码不影响你的唯一识别码与已生成的 API Token</div>
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="requestLoading" @click="handleUpdateUser">提交</el-button>
@@ -31,7 +33,7 @@
             placeholder="请输入在线图片网址"
             accept=".png,.svg,.ico"
             :previews="logoPreviews"
-            hint="上传一张图片即可，右侧 192x192 / 512x512 图标会自动生成；支持 png / svg / ico，大小不超过 5MB"
+            hint="上传一张图片即可；支持 png / svg / ico，大小不超过 5MB"
             @uploaded="handleLogoUploaded"
           />
         </el-form-item>
@@ -49,11 +51,11 @@
             variant="list"
             accept=".png,.svg,.webp"
             placeholder="上传图片或输入图片地址（推荐 png），留空则用名称首字符占位"
-            hint="工具或搜索引擎没有自己的图标时用来填充的图片（相当于替换内置的 default.png）；留空则用名称首字符占位"
+            hint="工具或搜索引擎没有自己的图标时用来填充的图片；留空则用名称首字符占位"
           />
         </el-form-item>
         <el-form-item label="主题配色">
-          <el-tooltip content="全站配色：自动按系统偏好与时间切换，浅色 / 深色为固定配色；保存后立即生效" placement="top">
+          <el-tooltip content="配色只对你自己生效：自动按系统偏好与时间切换，浅色 / 深色为固定配色；保存后立即生效" placement="top">
             <el-segmented v-model="settingForm.colorTheme" :options="themeOptions" class="theme-segmented" />
           </el-tooltip>
         </el-form-item>
@@ -84,39 +86,39 @@
             />
           </el-tooltip>
         </el-form-item>
-        <el-form-item label="便签附件存储目录">
+        <el-form-item v-if="isAdmin" label="用户数据目录">
           <el-tooltip
-            content="便签上传的图片/附件保存目录，必应每日壁纸会保存在该目录下的「每日壁纸」子目录。可填相对路径或绝对路径；留空使用默认目录（普通部署为 ./data/memo-files，飞牛原生安装为共享目录 Nav/memo-files）。修改后已有文件不会自动迁移"
+            content="服务器级设置，只有管理员能修改：每个用户的数据（图片、便签附件、备份）保存在该目录下的 users/<用户id>，必应每日壁纸保存在该目录下的「每日壁纸」。可填相对路径或绝对路径；留空使用默认目录。修改后已有文件不会自动迁移"
             placement="top"
           >
             <el-input v-model="settingForm.memoFileDir" clearable placeholder="留空使用默认目录" />
           </el-tooltip>
         </el-form-item>
-        <el-form-item label="保存必应壁纸">
+        <el-form-item v-if="isAdmin" label="保存必应壁纸">
           <el-tooltip
-            content="开启后按日期保留每天的必应壁纸（历史只增不删）；关闭后不再保存历史，只保留固定文件名的「每日壁纸」，已有的日期壁纸不会被删除。首页背景始终使用「每日壁纸」"
+            content="服务器级设置，只有管理员能修改：开启后按日期保留每天的必应壁纸（历史只增不删）；关闭后不再保存历史，只保留固定文件名的「每日壁纸」"
             placement="top"
           >
             <el-switch v-model="settingForm.saveBingWallpaper" inline-prompt active-text="开" inactive-text="关" />
           </el-tooltip>
         </el-form-item>
         <el-form-item label="隐藏管理员后台卡片">
-          <el-tooltip content="默认展示，开启后将在前台隐藏管理员卡片" placement="top">
+          <el-tooltip content="默认展示，开启后将在你的前台隐藏管理员卡片" placement="top">
             <el-switch v-model="settingForm.hideAdmin" inline-prompt active-text="开" inactive-text="关" />
           </el-tooltip>
         </el-form-item>
         <el-form-item label="隐藏 Github 按钮">
-          <el-tooltip content="默认展示，开启后将在前台隐藏 Github 按钮" placement="top">
+          <el-tooltip content="默认展示，开启后将在你的前台隐藏 Github 按钮" placement="top">
             <el-switch v-model="settingForm.hideGithub" inline-prompt active-text="开" inactive-text="关" />
           </el-tooltip>
         </el-form-item>
         <el-form-item label="隐藏便签入口">
-          <el-tooltip content="登录后才会展示，开启后将在前台隐藏便签入口" placement="top">
+          <el-tooltip content="开启后将在你的前台隐藏便签入口（便签内容仍然保存在服务端）" placement="top">
             <el-switch v-model="settingForm.hideMemo" inline-prompt active-text="开" inactive-text="关" />
           </el-tooltip>
         </el-form-item>
         <el-form-item label="隐藏分类导航">
-          <el-tooltip content="默认展示，开启后前台首页不再显示顶部的分类标签栏（直接从页面中移除）" placement="top">
+          <el-tooltip content="默认展示，开启后你的前台首页不再显示顶部的分类标签栏" placement="top">
             <el-switch v-model="settingForm.hideCatelogNav" inline-prompt active-text="开" inactive-text="关" />
           </el-tooltip>
         </el-form-item>
@@ -130,7 +132,7 @@
       <template #header>修改网站配置</template>
       <el-form v-loading="loading" :model="siteConfigForm" label-width="140px">
         <el-form-item label="无图模式">
-          <el-tooltip content="开启后前台将不展示工具 logo 等图片" placement="top">
+          <el-tooltip content="开启后你的前台将不展示工具 logo 等图片" placement="top">
             <el-switch v-model="siteConfigForm.noImageMode" inline-prompt active-text="开" inactive-text="关" />
           </el-tooltip>
         </el-form-item>
@@ -164,6 +166,7 @@ import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { fetchGetAllSearchEngines, fetchUpdateSetting, fetchUpdateSiteConfig, fetchUpdateUser, fetchUploadImage, showApiError, showApiWarning } from '../../api'
 import { useAdminStore } from '../../stores/admin'
+import { useAuthStore } from '../../stores/auth'
 import ImageUploader from '../../components/ImageUploader.vue'
 import { createSquarePng } from '../../utils/image'
 import { DEFAULT_CARDS_PER_ROW, MAX_CARDS_PER_ROW } from '../../utils/setting'
@@ -204,6 +207,8 @@ const defaultSettingForm = () => ({
   memoFileDir: '',
 })
 
+const auth = useAuthStore()
+const isAdmin = computed(() => auth.isAdmin)
 const adminStore = useAdminStore()
 const loading = computed(() => adminStore.loading)
 
@@ -214,7 +219,14 @@ const requestLoading = ref(false)
 const engines = ref<SearchEngine[]>([])
 const loadEngines = async () => {
   try {
-    engines.value = await fetchGetAllSearchEngines()
+    const all = await fetchGetAllSearchEngines()
+    // 默认搜索引擎下拉只列当前用户实际能用的：管理员用共享引擎，普通用户是共享的（启用的）加上自己的
+    engines.value = all.filter((engine) => {
+      if (engine.ownerId === 0) {
+        return auth.isAdmin || engine.enabled
+      }
+      return engine.ownerId === auth.user?.id
+    })
   } catch {
     engines.value = []
   }
@@ -236,8 +248,7 @@ const logoPreviews = computed(() => [
   { label: '512x512', url: settingForm.logo512 || DEFAULT_LOGO_IMAGES.logo512, size: 120 },
 ])
 
-/** 清除网站 logo（点「清除」或清空输入框）时把三个字段一起清空：输入框保持为空，
- *  预览回落到内置默认图标，保存后前后端也按默认图标处理 */
+/** 清除网站 logo（点「清除」或清空输入框）时把三个字段一起清空 */
 watch(
   () => settingForm.favicon,
   (value) => {
@@ -248,7 +259,7 @@ watch(
   }
 )
 
-/** 上传网站 logo 后，用同一张图生成 192 / 512 方形 PNG 再上传，替代原来的两个独立字段 */
+/** 上传网站 logo 后，用同一张图生成 192 / 512 方形 PNG 再上传 */
 const handleLogoUploaded = async (file: File) => {
   try {
     const [png192, png512] = await Promise.all([createSquarePng(file, 192), createSquarePng(file, 512)])
@@ -274,7 +285,7 @@ const settingRules: FormRules = {
 
 const syncForms = () => {
   const store = adminStore.store
-  userForm.name = store.user?.name ?? ''
+  userForm.name = store.user?.name ?? auth.user?.name ?? ''
   Object.assign(settingForm, defaultSettingForm(), store.setting ?? {})
   const siteConfig = store.siteConfig
   // 老数据可能没有 cardsPerRow 字段，回落到默认值
@@ -287,6 +298,7 @@ const syncForms = () => {
 }
 
 watch(() => adminStore.store, syncForms, { deep: true })
+watch(() => auth.user, syncForms)
 
 const reload = async () => {
   try {
@@ -306,12 +318,16 @@ const handleUpdateUser = async () => {
   requestLoading.value = true
   try {
     await fetchUpdateUser({
-      id: adminStore.store.user?.id,
+      id: adminStore.store.user?.id ?? auth.user?.id,
       name: userForm.name,
       password: userForm.password,
     })
     ElMessage.success('修改成功!')
     userForm.password = ''
+    if (isAdmin.value) {
+      // 管理员改了用户名后同步到本地登录信息
+      await auth.load(true)
+    }
   } catch (error) {
     showApiWarning(error, '修改失败')
   } finally {
@@ -328,7 +344,7 @@ const handleUpdateSetting = async () => {
   requestLoading.value = true
   try {
     await fetchUpdateSetting({ ...settingForm })
-    // 配色由服务端统一下发，保存后管理页也立即应用
+    // 配色由当前用户的设置下发，保存后立即应用
     setColorTheme(settingForm.colorTheme)
     ElMessage.success('修改成功!')
   } catch (error) {
@@ -352,5 +368,8 @@ const handleUpdateSiteConfig = async () => {
   }
 }
 
-onMounted(reload)
+onMounted(async () => {
+  await auth.load()
+  await reload()
+})
 </script>

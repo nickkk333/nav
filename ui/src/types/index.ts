@@ -8,21 +8,35 @@ export interface Tool {
   internalUrl: string
   /** 图标网址：保存可以下载到图片的 url 地址 */
   logo: string
-  /** 图标图片名：图片下载保存到 data 目录（data/images）后的文件名，前台优先按它读本地图片 */
+  /** 图标图片名：图片保存到用户数据目录（images）后的文件名，前台优先按它读本地图片 */
   logoName: string
   /** 图标占位字符：图标缺失或加载失败时显示的字符，只在前台虚拟卡片上使用（如搜索引擎卡片取引擎名），缺省时用 name 的首字符 */
   logoText?: string
+  /** 分类名称（展示用）；分类归属以 catelogId 为准 */
   catelog: string
+  /** 所属分类 id：0 表示未分类 */
+  catelogId: number
   desc: string
   sort: number
+  /** 隐藏：只有管理员能设置，普通用户拿到的永远是 false */
   hide: boolean
+  /** 归属：0 表示管理员维护的共享数据，大于 0 表示该用户的私有数据 */
+  ownerId: number
+  /** 归属用户名（后台展示用） */
+  ownerName?: string
+  /** 是否在首页「默认」分类显示（普通用户拿到的是自己的个人配置生效后的值） */
+  showInDefault: boolean
 }
 
 export interface Catelog {
   id: number
   name: string
   sort: number
+  /** 隐藏：只有管理员能设置，用于控制共享分类是否对普通用户可见 */
   hide: boolean
+  /** 归属：0 表示共享分类，大于 0 表示该用户的私有分类 */
+  ownerId: number
+  ownerName?: string
 }
 
 // 抓取网址得到的信息（后台添加工具时自动填充用）
@@ -49,21 +63,18 @@ export interface Setting {
   jumpTargetBlank: boolean
   /** 首页背景图地址（后台上传返回的 url 或外链地址），留空时前台使用必应每日壁纸作为背景 */
   backgroundImage: string
-  /** 是否保留必应每日壁纸历史（默认关闭）：
-   *  开启时每天的壁纸按日期另存一份；关闭时只写固定文件名的「每日壁纸」，不新增日期壁纸，
-   *  已有的历史壁纸也不会被删除；首页背景始终使用「每日壁纸」 */
+  /** 是否保留必应每日壁纸历史（服务器级设置，只有管理员能修改） */
   saveBingWallpaper: boolean
-  /** 默认图标地址（后台上传返回的 url 或外链地址，相当于替换内置的 default.png）：
-   *  工具/搜索引擎没有自己的图标时前台显示它，留空时前台用名称首字符占位 */
+  /** 默认图标地址（后台上传返回的 url 或外链地址，相当于替换内置的 default.png） */
   defaultLogo: string
   /** 默认搜索引擎 id：回车无匹配卡片或按 Ctrl+Enter 时使用；0 表示自动（第一个启用的引擎） */
   defaultSearchEngine: number
-  /** 全站配色：auto（按系统偏好与时间）/ light / dark，管理页「系统配置」设置 */
+  /** 全站配色：auto（按系统偏好与时间）/ light / dark */
   colorTheme: string
   /** 鼠标活动后卡片与分类名的持续显示时间（秒） */
   cardShowDuration: number
-  /** 便签附件存储目录：留空使用默认 ./data/memo-files，可填相对或绝对路径；
-   *  必应每日壁纸固定保存在该目录下的「每日壁纸」子目录 */
+  /** 用户数据目录（服务器级设置，只有管理员能修改；普通用户拿到空串）：
+   *  每个用户的数据保存在该目录下的 users/<用户id> 里，必应每日壁纸保存在该目录下的「每日壁纸」 */
   memoFileDir: string
 }
 
@@ -73,7 +84,7 @@ export interface SiteConfig {
   compactMode: boolean
   /** 首页每行展示的网站数量 */
   cardsPerRow: number
-  /** 后台表格隐藏列配置（JSON 字符串），存服务端实现多设备端同步 */
+  /** 后台表格隐藏列配置（JSON 字符串），按用户存服务端实现多设备端同步 */
   adminHiddenColumns: string
 }
 
@@ -82,6 +93,10 @@ export interface Token {
   name: string
   value: string
   disabled: number
+  /** Token 所属用户：用它调用接口即以该用户身份操作 */
+  ownerId: number
+  /** 所属用户名（后台展示用） */
+  ownerName?: string
 }
 
 export interface SearchEngine {
@@ -92,15 +107,23 @@ export interface SearchEngine {
   logo: string
   sort: number
   enabled: boolean
+  /** 归属：0 表示管理员维护的共享引擎，大于 0 表示该用户的私有引擎 */
+  ownerId: number
+  ownerName?: string
 }
+
+export type UserRole = 'admin' | 'user'
 
 export interface User {
   id: number
   name: string
-  password?: string
+  role: UserRole
+  /** 唯一识别码：管理员创建用户时生成（作为初始密码），只有管理员能看到 */
+  uniqueCode?: string
+  createdAt?: number
 }
 
-// 便签：单文档模式（多端通过后端同步）
+// 便签：每个用户一份单文档（多端通过后端同步）
 export interface Memo {
   id: number
   content: string
@@ -130,7 +153,7 @@ export interface MemoFile {
   isImage: boolean
 }
 
-// 导入导出的备份数据：所有工具、分类、搜索引擎与便签
+// 导入导出的备份数据：工具、分类、搜索引擎与便签
 // 图标只保存网址（不包含图片内容），导入后服务端会按网址自动获取图片
 export interface BackupData {
   /** 备份文件格式版本 */
@@ -162,9 +185,12 @@ export interface ApiResult<T = any> {
 // 前台首页数据
 export interface HomeData {
   tools: Tool[]
-  catelogs: string[]
+  /** 当前用户可见的分类（共享 + 自己的），首页按这个顺序分组 */
+  catelogs: Catelog[]
   setting: Setting
   siteConfig: SiteConfig
+  /** 当前登录用户 */
+  user: User
 }
 
 // 管理后台数据
@@ -175,4 +201,6 @@ export interface AdminData {
   siteConfig: SiteConfig
   user: User
   tokens: Token[]
+  /** 全部用户：只有管理员能拿到 */
+  users?: User[]
 }

@@ -4,6 +4,11 @@
       <div class="card-header">
         <div class="card-header-left">
           <span class="card-header-title">{{ `当前共 ${engines.length} 条` }}</span>
+          <span class="card-header-tip">
+            {{ isAdmin
+              ? '管理员维护的共享搜索引擎中「启用」的对所有用户可见；普通用户自己的引擎只有自己可见'
+              : '共享搜索引擎由管理员维护，只有自己添加的引擎可以修改、删除' }}
+          </span>
         </div>
         <div class="card-header-right">
           <el-button type="primary" :icon="Plus" @click="openAdd">添加搜索引擎</el-button>
@@ -33,6 +38,12 @@
       <el-table-column v-if="isCol('name')" prop="name" label="名称" width="140" />
       <el-table-column v-if="isCol('baseUrl')" prop="baseUrl" label="基础 URL" min-width="220" show-overflow-tooltip />
       <el-table-column v-if="isCol('queryParam')" prop="queryParam" label="查询参数" width="120" />
+      <el-table-column v-if="isAdmin && isCol('owner')" label="归属" width="110">
+        <template #default="{ row }">
+          <el-tag v-if="row.ownerId === 0" size="small" type="success" effect="plain">共享</el-tag>
+          <el-tag v-else size="small" effect="plain">{{ row.ownerName || `用户 ${row.ownerId}` }}</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column v-if="isCol('enabled')" label="启用" width="100">
         <template #default="{ row }">
           <el-switch
@@ -40,18 +51,22 @@
             inline-prompt
             active-text="开"
             inactive-text="关"
+            :disabled="!canEditRow(row)"
             @change="(val: boolean) => handleToggleEnabled(row, val)"
           />
         </template>
       </el-table-column>
       <el-table-column label="操作" width="150" :fixed="isMobile ? false : 'right'">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">修改</el-button>
-          <el-popconfirm :title="`确定要删除 ${row.name} 吗？`" @confirm="handleDelete(row.id)">
-            <template #reference>
-              <el-button link type="danger">删除</el-button>
-            </template>
-          </el-popconfirm>
+          <template v-if="canEditRow(row)">
+            <el-button link type="primary" @click="openEdit(row)">修改</el-button>
+            <el-popconfirm :title="`确定要删除 ${row.name} 吗？`" @confirm="handleDelete(row.id)">
+              <template #reference>
+                <el-button link type="danger">删除</el-button>
+              </template>
+            </el-popconfirm>
+          </template>
+          <span v-else class="readonly-cell is-empty">共享</span>
         </template>
       </el-table-column>
     </el-table>
@@ -94,7 +109,7 @@
         <div class="url-field">
           <el-input v-model="form.logo" placeholder="可留空，留空时用名称首字符占位" />
           <div class="form-tip">
-            <span>填网址时确定后会把图片下载保存到本地，并以搜索引擎名称命名；之后都从本地读取</span>
+            <span>填网址时确定后会把图片下载保存到当前用户的数据目录，并以搜索引擎名称命名；之后都从本地读取</span>
           </div>
           <div class="form-tip">
             <span>也可以填随站点一起内嵌的图标文件名（例如 /default.png）或者/api/uploadedImage/拼接logo图片名</span>
@@ -113,7 +128,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Loading, Plus, Rank, Refresh } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -128,6 +143,7 @@ import {
   showApiError,
   showApiWarning,
 } from '../../api'
+import { useAuthStore } from '../../stores/auth'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { useTableSortable } from '../../composables/useTableSortable'
 import { useTableColumnsStore } from '../../stores/tableColumns'
@@ -154,15 +170,24 @@ const createEmptyForm = (): EngineForm => ({
   enabled: true,
 })
 
+const auth = useAuthStore()
+const isAdmin = computed(() => auth.isAdmin)
+
 /** 搜索引擎表格可隐藏的列 */
-const engineColumns: TableColumnOption[] = [
-  { key: 'sort', label: '排序' },
-  { key: 'logo', label: 'Logo' },
-  { key: 'name', label: '名称' },
-  { key: 'baseUrl', label: '基础 URL' },
-  { key: 'queryParam', label: '查询参数' },
-  { key: 'enabled', label: '启用' },
-]
+const engineColumns = computed<TableColumnOption[]>(() => {
+  const list: TableColumnOption[] = [
+    { key: 'sort', label: '排序' },
+    { key: 'logo', label: 'Logo' },
+    { key: 'name', label: '名称' },
+    { key: 'baseUrl', label: '基础 URL' },
+    { key: 'queryParam', label: '查询参数' },
+  ]
+  if (isAdmin.value) {
+    list.push({ key: 'owner', label: '归属' })
+  }
+  list.push({ key: 'enabled', label: '启用' })
+  return list
+})
 const cols = useTableColumnsStore()
 const isCol = (key: string) => cols.isVisible('searchEngines', key)
 
@@ -178,6 +203,9 @@ const editing = ref(false)
 const tableRef = ref<any>()
 const formRef = ref<FormInstance>()
 const form = reactive<EngineForm>(createEmptyForm())
+
+/** 某一行是否可编辑 / 删除：管理员可以管理全部，普通用户只能管理自己的 */
+const canEditRow = (row: SearchEngine) => auth.canManage(row.ownerId)
 
 const rules: FormRules = {
   name: [{ required: true, message: '请输入搜索引擎名称', trigger: 'blur' }],
@@ -209,8 +237,7 @@ const rules: FormRules = {
 const logoCacheFallback = reactive<Record<string, boolean>>({})
 
 /** 图标地址：外链地址、本机保存的地址（/api/uploadedImage/xxx.png）直接使用；
- *  只填文件名的内置图标（例如 baidu.ico，图片随前端一起内嵌，源文件在 ui/public）按静态资源路径解析，
- *  和前台 getLogoUrl 的处理保持一致：这类图标不在数据库图片缓存里，交给 /api/img 取不到图 */
+ *  只填文件名的内置图标（例如 baidu.ico，图片随前端一起内嵌，源文件在 ui/public）按静态资源路径解析 */
 const logoUrl = (logo: string) => {
   const value = (logo || '').trim()
   if (!value) {
@@ -225,7 +252,7 @@ const logoUrl = (logo: string) => {
   return `${import.meta.env.BASE_URL}${value}`
 }
 
-/** 静态资源里没有这个文件（历史数据里可能存在缓存在数据库的图标文件名），回落到后端缓存代理（url 需转义，避免 & 截断） */
+/** 静态资源里没有这个文件（历史数据里可能存在缓存在数据库的图标文件名），回落到后端缓存代理 */
 const handleLogoError = (logo: string) => {
   const value = (logo || '').trim()
   if (!value || value.startsWith('http') || value.startsWith('/')) {
@@ -261,7 +288,7 @@ const autoFillLogo = async () => {
   }
 }
 
-/** 确定时把外链 logo 下载保存到本地（文件名使用搜索引擎名称） */
+/** 确定时把外链 logo 下载保存到当前用户的数据目录（文件名使用搜索引擎名称） */
 const saveLogoToLocal = async () => {
   const logo = (form.logo || '').trim()
   if (!logo.startsWith('http')) {
@@ -355,15 +382,19 @@ const handleSubmit = async () => {
     }
     clearSearchEngineCache()
     showDialog.value = false
-    await loadEngines()
   } catch (error) {
     showApiWarning(error, '保存失败')
   } finally {
     requestLoading.value = false
+    await loadEngines()
   }
 }
 
 const handleToggleEnabled = async (row: SearchEngine, enabled: boolean) => {
+  if (!canEditRow(row)) {
+    row.enabled = !enabled
+    return
+  }
   try {
     await fetchUpdateSearchEngine({ ...row, enabled })
     clearSearchEngineCache()
@@ -386,5 +417,8 @@ const handleDelete = async (id: number) => {
   }
 }
 
-onMounted(loadEngines)
+onMounted(async () => {
+  await auth.load()
+  await loadEngines()
+})
 </script>

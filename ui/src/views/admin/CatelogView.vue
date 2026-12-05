@@ -4,7 +4,11 @@
       <div class="card-header">
         <div class="card-header-left">
           <span class="card-header-title">{{ `当前共 ${catelogs.length} 条` }}</span>
-          <span class="card-header-tip">点击单元格即可直接修改，失焦/回车后自动保存；拖动左侧手柄可排序</span>
+          <span class="card-header-tip">
+            {{ isAdmin
+              ? '管理员维护的共享分类（归属「共享」）所有用户可见，「隐藏」控制普通用户是否能看到'
+              : '共享分类由管理员维护，只有自己添加的分类可以修改、删除' }}
+          </span>
         </div>
         <div class="card-header-right">
           <el-button type="primary" :icon="Plus" @click="openAdd">添加</el-button>
@@ -39,14 +43,25 @@
       </el-table-column>
       <el-table-column v-if="isCol('name')" label="名称" min-width="180">
         <template #default="{ row }">
-          <el-input v-model="row.name" placeholder="请输入分类名称" @change="saveRow(row)" />
+          <el-input
+            v-model="row.name"
+            placeholder="请输入分类名称"
+            :disabled="!canEditRow(row)"
+            @change="saveRow(row)"
+          />
         </template>
       </el-table-column>
-      <el-table-column v-if="isCol('hide')" width="76" align="center">
+      <el-table-column v-if="isAdmin && isCol('owner')" label="归属" width="110">
+        <template #default="{ row }">
+          <el-tag v-if="row.ownerId === 0" size="small" type="success" effect="plain">共享</el-tag>
+          <el-tag v-else size="small" effect="plain">{{ row.ownerName || `用户 ${row.ownerId}` }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="isAdmin && isCol('hide')" width="76" align="center">
         <template #header>
           <span class="column-with-tip">
             隐藏
-            <el-tooltip content="开启后主页不再展示该分类及其下的工具（登录与否都一样），后台管理仍可见；该分类下的工具会一起被隐藏" placement="top">
+            <el-tooltip content="只有管理员能设置：开启后普通用户的首页与管理页都看不到这个共享分类及其下的共享工具；普通用户自己的私有工具不会消失" placement="top">
               <el-icon><QuestionFilled /></el-icon>
             </el-tooltip>
           </span>
@@ -63,13 +78,15 @@
             <el-button link type="info" @click="revertRow(row)">撤销</el-button>
           </template>
           <el-popconfirm
-            :title="`确定要删除分类 ${row.name} 及其下的所有工具吗？`"
+            v-if="canEditRow(row)"
+            :title="`确定要删除分类 ${row.name} 及其下的卡片吗？其他用户放在这个分类里的卡片会变成未分类`"
             @confirm="handleDelete(row.id)"
           >
             <template #reference>
               <el-button link type="danger">删除</el-button>
             </template>
           </el-popconfirm>
+          <span v-else class="readonly-cell is-empty">共享</span>
         </template>
       </el-table-column>
     </el-table>
@@ -88,8 +105,8 @@
           <el-input-number v-model="addForm.sort" :min="-1" :step="1" controls-position="right" />
         </el-tooltip>
       </el-form-item>
-      <el-form-item label="隐藏">
-        <el-tooltip content="开启后主页不再展示该分类及其下的工具（登录与否都一样），后台管理仍可见；该分类下的工具会一起被隐藏" placement="top">
+      <el-form-item v-if="isAdmin" label="隐藏">
+        <el-tooltip content="只有管理员能设置：开启后普通用户的首页与管理页都看不到这个共享分类及其下的共享工具" placement="top">
           <el-switch v-model="addForm.hide" inline-prompt active-text="开" inactive-text="关" />
         </el-tooltip>
       </el-form-item>
@@ -116,6 +133,7 @@ import {
   showApiWarning,
 } from '../../api'
 import { useAdminStore } from '../../stores/admin'
+import { useAuthStore } from '../../stores/auth'
 import { useTableColumnsStore } from '../../stores/tableColumns'
 import type { TableColumnOption } from '../../stores/tableColumns'
 import { useIsMobile } from '../../composables/useIsMobile'
@@ -132,12 +150,20 @@ interface CatelogForm {
 /** 新建分类：排序值默认 -1（排到最后） */
 const createEmptyForm = (): CatelogForm => ({ name: '', sort: -1, hide: false })
 
+const auth = useAuthStore()
+const isAdmin = computed(() => auth.isAdmin)
+
 /** 分类表格可隐藏的列 */
-const catelogColumns: TableColumnOption[] = [
-  { key: 'sort', label: '排序' },
-  { key: 'name', label: '名称' },
-  { key: 'hide', label: '隐藏' },
-]
+const catelogColumns = computed<TableColumnOption[]>(() => {
+  const list: TableColumnOption[] = [
+    { key: 'sort', label: '排序' },
+    { key: 'name', label: '名称' },
+  ]
+  if (isAdmin.value) {
+    list.push({ key: 'owner', label: '归属' }, { key: 'hide', label: '隐藏' })
+  }
+  return list
+})
 const cols = useTableColumnsStore()
 const isCol = (key: string) => cols.isVisible('categories', key)
 
@@ -150,6 +176,9 @@ const catelogs = computed<Catelog[]>(() => adminStore.store.catelogs ?? [])
 const sortedCatelogs = computed<Catelog[]>(() =>
   [...catelogs.value].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
 )
+
+/** 某一行是否可编辑 / 删除：管理员可以管理全部，普通用户只能管理自己的 */
+const canEditRow = (row: Catelog) => auth.canManage(row.ownerId)
 
 const tableRef = ref<any>()
 const addFormRef = ref<FormInstance>()
@@ -209,7 +238,6 @@ const persistSort = async (movedId: number, targetId: number) => {
     ElMessage({ message: '排序已更新', type: 'success', grouping: true, duration: 1200 })
   } catch (error) {
     showApiError(error, '排序更新失败')
-    // 失败时以服务端数据为准
     await reload()
   }
 }
@@ -235,6 +263,8 @@ const pickRow = (row: Catelog): Catelog => ({
   name: row.name,
   sort: row.sort,
   hide: row.hide,
+  ownerId: row.ownerId,
+  ownerName: row.ownerName,
 })
 
 /** 数据（重新）加载后重建快照 */
@@ -271,12 +301,9 @@ const validateRow = (row: Catelog) => {
   return ''
 }
 
-/** 该分类下的全部工具（含被隐藏的工具） */
-const toolsOf = (catelog: string) => (adminStore.store.tools ?? []).filter((tool) => tool.catelog === catelog)
-
-/** 保存单行（输入框失焦/回车、隐藏/默认开关变化时自动触发） */
+/** 保存单行（输入框失焦/回车、隐藏开关变化时自动触发） */
 const saveRow = async (row: Catelog) => {
-  if (isSaving(row)) {
+  if (isSaving(row) || !canEditRow(row)) {
     return
   }
   const errorMessage = validateRow(row)
@@ -284,11 +311,7 @@ const saveRow = async (row: Catelog) => {
     ElMessage.warning(errorMessage)
     return
   }
-  const snapshot = snapshotMap[row.id]
-  const oldName = snapshot?.name ?? row.name
-  const oldHide = Boolean(snapshot?.hide)
   const newName = String(row.name).trim()
-  const newHide = Boolean(row.hide)
   savingMap[row.id] = true
   try {
     const res = await fetchUpdateCateLog({ ...pickRow(row), name: newName })
@@ -297,21 +320,12 @@ const saveRow = async (row: Catelog) => {
       return
     }
     row.name = newName
-    // 改名 / 隐藏变化会同步影响该分类下的工具，这里同步本地数据，避免整表重新加载
-    if (oldName !== newName) {
-      toolsOf(oldName).forEach((tool) => {
-        tool.catelog = newName
-      })
-    }
-    if (oldHide !== newHide) {
-      toolsOf(newName).forEach((tool) => {
-        tool.hide = newHide
-      })
-    }
+    // 改名 / 隐藏变化会影响该分类下的工具，重新拉一次数据保持一致
     snapshotMap[row.id] = pickRow(row)
     ElMessage({ message: '已保存', type: 'success', grouping: true, duration: 1500 })
   } catch (error) {
     showApiWarning(error, '更新失败')
+    await reload()
   } finally {
     savingMap[row.id] = false
   }
@@ -339,7 +353,11 @@ const handleCreate = async () => {
   }
   requestLoading.value = true
   try {
-    await fetchAddCateLog({ ...addForm })
+    const res = await fetchAddCateLog({ ...addForm })
+    if (res.success === false) {
+      ElMessage.warning(res.errorMessage || '添加失败')
+      return
+    }
     ElMessage.success('添加成功!')
     showAdd.value = false
   } catch (error) {
@@ -353,7 +371,7 @@ const handleCreate = async () => {
 const handleDelete = async (id: number) => {
   try {
     await fetchDeleteCatelog(id)
-    ElMessage.success('删除分类成功，该分类下的工具已一并删除!')
+    ElMessage.success('删除分类成功')
   } catch (error) {
     showApiWarning(error, '删除分类失败')
   } finally {
@@ -361,7 +379,8 @@ const handleDelete = async (id: number) => {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  await auth.load()
   adminStore.load().catch((error) => showApiError(error, '加载数据失败'))
 })
 </script>

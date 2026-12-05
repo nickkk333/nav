@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/nickkk333/nav/logger"
+	"github.com/nickkk333/nav/middleware"
 	"github.com/nickkk333/nav/service"
 	"github.com/nickkk333/nav/types"
 	"github.com/nickkk333/nav/utils"
@@ -18,7 +19,7 @@ import (
 func GetMemoHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data":    service.GetMemo(),
+		"data":    service.GetMemo(middleware.Actor(c).UserID),
 	})
 }
 
@@ -36,7 +37,7 @@ func SaveMemoHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "便签已保存",
-		"data":    service.SaveMemo(data.Content, data.Mode),
+		"data":    service.SaveMemo(middleware.Actor(c).UserID, data.Content, data.Mode),
 	})
 }
 
@@ -44,7 +45,7 @@ func SaveMemoHandler(c *gin.Context) {
 func GetMemoVersionsHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data":    service.GetMemoVersions(),
+		"data":    service.GetMemoVersions(middleware.Actor(c).UserID),
 	})
 }
 
@@ -58,7 +59,7 @@ func RestoreMemoVersionHandler(c *gin.Context) {
 		})
 		return
 	}
-	memo, ok := service.RestoreMemoVersion(id)
+	memo, ok := service.RestoreMemoVersion(middleware.Actor(c).UserID, id)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{
 			"success":      false,
@@ -83,7 +84,7 @@ func DeleteMemoVersionHandler(c *gin.Context) {
 		})
 		return
 	}
-	service.DeleteMemoVersion(id)
+	service.DeleteMemoVersion(middleware.Actor(c).UserID, id)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "版本已删除",
@@ -104,7 +105,7 @@ func UploadMemoFileHandler(c *gin.Context) {
 		})
 		return
 	}
-	result, err := service.SaveMemoFile(fileHeader)
+	result, err := service.SaveMemoFile(middleware.Actor(c).UserID, fileHeader)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":      false,
@@ -125,14 +126,16 @@ func UploadMemoFileHandler(c *gin.Context) {
 	})
 }
 
-// GetMemoFileHandler 输出便签附件。
-// 附件是用 <img>/<a> 直接引用的，浏览器不会带上 Authorization 头，所以这个只读接口不校验登录；
-// 文件名带时间戳与随机串不可枚举（与 /api/uploadedImage/:name 一致）。
+// GetMemoFileHandler 输出当前登录用户的便签附件。
+// 附件是用 <img>/<a> 直接引用的，浏览器不会带上 Authorization 头，所以这个接口靠登录时写入的 Cookie 鉴权
+// （只对 GET 请求接受 Cookie，见 middleware.JWTMiddleware）；未登录返回 401。
+// 只在该用户自己的数据目录里找附件，不同用户的便签附件互相隔离
 // 文档附件按内联返回，浏览器在新标签页直接预览（无需下载）；
 // 会被浏览器当页面/脚本执行的类型（html/svg/js 等）仍按下载返回，避免脚本执行风险
 func GetMemoFileHandler(c *gin.Context) {
 	name := c.Param("name")
-	path, ok := service.GetMemoFilePath(name)
+	// 只在当前用户的数据目录里找附件，不会读到其他用户的便签附件
+	path, ok := service.GetMemoFilePath(middleware.Actor(c).UserID, name)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{
 			"success":      false,

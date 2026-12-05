@@ -32,7 +32,7 @@ var (
 	commit  = "none"
 )
 
-//go:embed public
+//go:embed all:public
 var fs embed.FS
 
 // binaryFileSystem 把 embed.FS 包装成 http.FileSystem
@@ -76,11 +76,15 @@ func main() {
 
 	database.InitDB()
 
-	// 图片出库：把老库里 nav_img 表的 base64 图片搬到 data/imgcache 文件，全部搬完后删表并回收空间。
+	// 多用户：为每个用户准备独立的数据目录，并把升级前放在数据目录根下的图片、便签附件、
+	// 备份文件迁移到管理员的目录（旧数据仍可访问）
+	service.InitUserDirs()
+
+	// 图片出库：把老库里 nav_img 表的 base64 图片搬到文件缓存，全部搬完后删表并回收空间。
 	// 异步执行：图片多时搬迁要一点时间，不阻塞、不影响服务启动；读取侧对未搬完的老表有兜底
 	go service.MigrateImgCacheToFiles()
 
-	// 启动时把当前数据自动导出到 data 目录（文件名 nav-backup.json，同名覆盖）
+	// 启动时把每个用户的数据分别导出到他的数据目录（文件名 nav-backup.json，同名覆盖）
 	// 异步执行：导出失败只记录日志，不阻塞、不影响服务启动
 	go service.ExportBackupToDataDir()
 
@@ -98,15 +102,13 @@ func main() {
 	// 上传图片直接落盘，超过该内存上限的部分写到临时文件
 	router.MaxMultipartMemory = 8 << 20
 
-	// 动态生成的 manifest
-	router.GET("/manifest.json", handler.ManifastHanlder)
+	// 动态生成的 manifest：已登录时按该用户的站点设置生成，未登录用默认值
+	router.GET("/manifest.json", middleware.OptionalAuth(), handler.ManifastHanlder)
 	// 内嵌前端静态资源（单页应用，找不到的路径回落到 index.html）
 	router.Use(Serve("/", BinaryFileSystem(fs, "public")))
 
 	api := router.Group("/api")
 	{
-		// 获取数据的路由
-		api.GET("/", handler.GetAllHandler)
 		// 构建版本号（关于页显示）：由 -ldflags 注入，未注入时为 dev
 		api.GET("/version", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
@@ -118,28 +120,38 @@ func main() {
 		// （成功登录会清零，见 handler.LoginHandler）
 		api.POST("/login", middleware.LoginRateLimit(), handler.LoginHandler)
 		api.GET("/logout", handler.LogoutHandler)
-		api.GET("/img", handler.GetLogoImgHandler)
-		// 本地保存的必应每日壁纸（前台未配置背景图时的默认背景）
-		api.GET("/bingWallpaper", handler.GetBingWallpaperHandler)
-		// 必应壁纸的图片描述（供前台搜索框 placeholder 显示）
-		api.GET("/bingWallpaperInfo", handler.GetBingWallpaperInfoHandler)
-		// 后台上传的图片（背景图 / logo 等）
-		api.GET("/uploadedImage/:name", handler.GetUploadedImageHandler)
 
-		// 获取启用的搜索引擎（公开接口）
-		api.GET("/searchEngines", handler.GetEnabledSearchEnginesHandler)
-		// 解析后的默认搜索引擎（公开接口，供前台回车/Ctrl+Enter 使用，即使被禁用也返回设置的默认）
-		api.GET("/searchEngines/default", handler.GetDefaultSearchEngineHandler)
-
-		// 便签附件下载：附件是用 <img>/<a> 直接引用的，浏览器不会带上 Authorization 头，
-		// 所以按公开只读提供；文件名带时间戳与随机串不可枚举（与 /api/uploadedImage/:name 一致）
-		api.GET("/memoFile/:name", handler.GetMemoFileHandler)
-
-		// 便签是私人数据：查看与编辑都需要登录
+		// 主页与后台都需要登录：除登录 / 登出外的所有接口都经过登录校验。
+		// 图片、便签附件是用 <img>/<a> 直接引用的（浏览器不会带 Authorization 头），
+		// 登录时会把登录态同时写入 Cookie，这些 GET 接口可以凭 Cookie 鉴权
 		private := api.Group("")
 		private.Use(middleware.JWTMiddleware())
 		{
-			// 便签（单文档整体覆盖 + 历史版本）
+			// 获取首页数据的路由（当前用户可见的卡片、分类与他的站点设置）
+			private.GET("/", handler.GetAllHandler)
+			// 当前登录用户
+			private.GET("/me", handler.MeHandler)
+			private.GET("/img", handler.GetLogoImgHandler)
+			// 本地保存的必应每日壁纸（前台未配置背景图时的默认背景）
+			private.GET("/bingWallpaper", handler.GetBingWallpaperHandler)
+			// 必应壁纸的图片描述（供前台搜索框 placeholder 显示）
+			private.GET("/bingWallpaperInfo", handler.GetBingWallpaperInfoHandler)
+			// 后台上传的图片（背景图 / logo 等）
+			private.GET("/uploadedImage/:name", handler.GetUploadedImageHandler)
+
+			// 获取当前用户启用的搜索引擎
+			private.GET("/searchEngines", handler.GetEnabledSearchEnginesHandler)
+			// 解析后的默认搜索引擎（供前台回车/Ctrl+Enter 使用，即使被禁用也返回设置的默认）
+			private.GET("/searchEngines/default", handler.GetDefaultSearchEngineHandler)
+
+			// 便签附件：靠登录 Cookie 鉴权，只在当前用户自己的数据目录里找
+			private.GET("/memoFile/:name", handler.GetMemoFileHandler)
+
+			// 首页个人配置（拖动排序、「是否在默认页显示」）：只对当前用户生效
+			private.PUT("/user/tools/sort", handler.UpdateUserToolsSortHandler)
+			private.PUT("/user/tool/:id/showInDefault", handler.SetToolShowInDefaultHandler)
+
+			// 便签是私人数据：每个用户一份，连管理员也看不到别人的
 			private.GET("/memo", handler.GetMemoHandler)
 			private.PUT("/memo", handler.SaveMemoHandler)
 			private.GET("/memo/versions", handler.GetMemoVersionsHandler)
@@ -149,7 +161,8 @@ func main() {
 			private.POST("/memo/file", handler.UploadMemoFileHandler)
 		}
 
-		// 管理员用的
+		// 管理接口：每个登录用户都可以管理自己的数据（工具 / 分类 / 搜索引擎 / 设置 / Token）；
+		// 管理员可以管理全部数据，用户管理只有管理员能用
 		admin := api.Group("/admin")
 		admin.Use(middleware.JWTMiddleware())
 		{
@@ -160,23 +173,31 @@ func main() {
 			admin.GET("/exportTools", handler.ExportToolsHandler)
 			admin.POST("/importTools", handler.ImportToolsHandler)
 
-			// 导入导出：所有工具、分类、搜索引擎与 api token
+			// 导入导出：工具、分类、搜索引擎与便签（导入到当前用户的数据范围，API Token 不参与）
 			admin.GET("/exportAll", handler.ExportAllHandler)
 			admin.POST("/importAll", handler.ImportAllHandler)
 
+			// 修改当前用户自己的账号信息
 			admin.PUT("/user", handler.UpdateUserHandler)
 			admin.PUT("/setting", handler.UpdateSettingHandler)
 			admin.PUT("/siteConfig", handler.UpdateSiteConfigHandler)
-			// 后台表格隐藏列配置（多设备端同步）
+			// 后台表格隐藏列配置（按用户保存在服务端，多设备端同步）
 			admin.PUT("/tableColumns", handler.UpdateAdminTableColumnsHandler)
 			// 图片上传（表单字段名为 file）
 			admin.POST("/uploadImage", handler.UploadImageHandler)
+
+			// 用户管理：只有管理员可以添加用户（生成唯一识别码作为初始密码）、修改、删除、为其生成 API Token
+			admin.GET("/users", middleware.RequireAdmin(), handler.GetUsersHandler)
+			admin.POST("/users", middleware.RequireAdmin(), handler.CreateUserHandler)
+			admin.PUT("/users/:id", middleware.RequireAdmin(), handler.AdminUpdateUserHandler)
+			admin.DELETE("/users/:id", middleware.RequireAdmin(), handler.DeleteUserHandler)
+			admin.POST("/users/:id/token", middleware.RequireAdmin(), handler.CreateUserTokenHandler)
 
 			admin.POST("/tool", handler.AddToolHandler)
 			admin.GET("/urlInfo", handler.GetUrlInfoHandler)
 			admin.DELETE("/tool/:id", handler.DeleteToolHandler)
 			admin.PUT("/tool/:id", handler.UpdateToolHandler)
-			// 给工具上传本地图标（表单字段名为 file）：图片按工具名称命名保存到 data 目录（data/images）
+			// 给工具上传本地图标（表单字段名为 file）：图片按工具名称命名保存到所属用户的数据目录（images）
 			admin.POST("/tool/:id/logo", handler.UploadToolLogoHandler)
 			admin.PUT("/tools/sort", handler.UpdateToolsSortHandler)
 

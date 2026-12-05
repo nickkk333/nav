@@ -22,43 +22,37 @@ const (
 )
 
 // bingWallpaperSubDir 必应每日壁纸固定使用的子目录：
-// 壁纸不再单独配置存储目录，统一保存在便签附件存储目录下的「每日壁纸」里
+// 壁纸不再单独配置存储目录，统一保存在存储目录（系统设置里的「用户数据目录」）下的「每日壁纸」里
 const bingWallpaperSubDir = "每日壁纸"
-
-// 默认存储目录跟随用户文件目录（NAV_FILES_DIR，默认与数据目录一致）：
-// 便签附件默认 <文件目录>/memo-files，必应壁纸固定为 <便签附件目录>/每日壁纸
-var (
-	// DefaultMemoFileDir 便签附件的默认存储目录
-	DefaultMemoFileDir = filepath.Join(utils.FilesDir(), "memo-files")
-	// DefaultBingWallpaperDir 必应每日壁纸的默认存储目录
-	DefaultBingWallpaperDir = filepath.Join(DefaultMemoFileDir, bingWallpaperSubDir)
-)
 
 // defaultSetting 返回读取不到数据库时的默认设置
 func defaultSetting() types.Setting {
 	return types.Setting{
-		Id:               1,
-		Favicon:          "favicon.ico",
-		Title:            "Nav",
-		GovRecord:        "",
-		Logo192:          "logo192.png",
-		Logo512:          "logo512.png",
-		HideAdmin:        false,
-		HideGithub:       false,
-		HideMemo:         false,
-		HideCatelogNav:   false,
-		JumpTargetBlank:  true,
-		BackgroundImage:  "",
-		DefaultLogo:      "",
-		ColorTheme:       DefaultColorTheme,
-		CardShowDuration: DefaultCardShowDuration,
+		Id:                  1,
+		Favicon:             "favicon.ico",
+		Title:               "Nav",
+		GovRecord:           "",
+		Logo192:             "logo192.png",
+		Logo512:             "logo512.png",
+		HideAdmin:           false,
+		HideGithub:          false,
+		HideMemo:            false,
+		HideCatelogNav:      false,
+		JumpTargetBlank:     true,
+		BackgroundImage:     "",
+		DefaultLogo:         "",
+		DefaultSearchEngine: 0,
+		ColorTheme:          DefaultColorTheme,
+		CardShowDuration:    DefaultCardShowDuration,
 		// 默认不保留必应壁纸历史，只保留固定副本「每日壁纸.后缀」
 		SaveBingWallpaper: false,
 	}
 }
 
-// GetSetting 获取网站设置
-func GetSetting() types.Setting {
+// GetSetting 用户的站点设置（标题、logo、背景图、主题等按用户隔离）。
+// 「用户数据目录」「保存必应壁纸」是服务器级的全局设置，只有管理员那一份生效，
+// 下发给普通用户时这两项为空值
+func GetSetting(userID int) types.Setting {
 	setting := defaultSetting()
 	// 单元测试等尚未初始化数据库的场景直接返回默认值，避免空指针
 	if database.DB == nil {
@@ -67,9 +61,10 @@ func GetSetting() types.Setting {
 	row := database.DB.QueryRow(`
 		SELECT id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, backgroundImage, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, memoFileDir, saveBingWallpaper
 		FROM nav_setting
+		WHERE user_id = ?
 		ORDER BY id ASC
 		LIMIT 1;
-		`)
+		`, userID)
 	var (
 		hideAdmin           sql.NullBool
 		hideGithub          sql.NullBool
@@ -88,7 +83,9 @@ func GetSetting() types.Setting {
 		&hideAdmin, &hideGithub, &hideMemo, &hideCatelogNav, &jumpTargetBlank, &backgroundImage, &defaultLogo, &defaultSearchEngine,
 		&colorTheme, &cardShowDuration, &memoFileDir, &saveBingWallpaper)
 	if err != nil {
-		logger.LogError("获取配置失败: %s", err)
+		if err != sql.ErrNoRows {
+			logger.LogError("获取配置失败: %s", err)
+		}
 		return setting
 	}
 	setting.HideAdmin = hideAdmin.Bool
@@ -128,31 +125,52 @@ func GetSetting() types.Setting {
 	if saveBingWallpaper.Valid {
 		setting.SaveBingWallpaper = saveBingWallpaper.Bool
 	}
+	// 服务器级的全局设置只对管理员生效，不把服务器上的存储路径下发给普通用户
+	if userID != database.AdminID() {
+		setting.MemoFileDir = ""
+		setting.SaveBingWallpaper = false
+	}
 	return setting
 }
 
-// UpdateSetting 更新网站设置
-func UpdateSetting(data types.Setting) error {
+// UpdateSetting 保存当前用户的站点设置。
+// 「用户数据目录」「保存必应壁纸」是服务器级设置，只有管理员能修改：普通用户提交的值会被忽略，
+// 沿用管理员当前保存的值
+func UpdateSetting(actor types.Actor, data types.Setting) error {
+	userID := actor.UserID
+	if !actor.IsAdmin {
+		admin := GetSetting(database.AdminID())
+		data.MemoFileDir = admin.MemoFileDir
+		data.SaveBingWallpaper = admin.SaveBingWallpaper
+	}
 	// 存储目录先做校验与规范化：空字符串表示使用默认目录，非空时自动创建
 	memoFileDir, err := normalizeStorageDir(data.MemoFileDir)
 	if err != nil {
-		return fmt.Errorf("便签附件存储目录不可用：%w", err)
+		return fmt.Errorf("用户数据目录不可用：%w", err)
 	}
 	data.MemoFileDir = memoFileDir
-	// 壁纸固定保存在便签附件目录下的「每日壁纸」子目录，配置了便签附件目录时一并创建
+	// 壁纸固定保存在存储目录下的「每日壁纸」子目录，配置了存储目录时一并创建
 	if memoFileDir != "" {
 		if err := os.MkdirAll(filepath.Join(memoFileDir, bingWallpaperSubDir), 0o755); err != nil {
 			return fmt.Errorf("创建每日壁纸目录失败：%w", err)
 		}
 	}
+	database.EnsureUserRows(userID)
 	_, err = database.DB.Exec(`
 		UPDATE nav_setting
 		SET favicon = ?, title = ?, govRecord = ?, logo192 = ?, logo512 = ?, hideAdmin = ?, hideGithub = ?, hideMemo = ?, hideCatelogNav = ?, jumpTargetBlank = ?, backgroundImage = ?, defaultLogo = ?, defaultSearchEngine = ?, colorTheme = ?, cardShowDuration = ?, memoFileDir = ?, saveBingWallpaper = ?
-		WHERE id = (SELECT id FROM nav_setting ORDER BY id ASC LIMIT 1);
+		WHERE id = (SELECT id FROM nav_setting WHERE user_id = ? ORDER BY id ASC LIMIT 1);
 		`, data.Favicon, data.Title, data.GovRecord, data.Logo192, data.Logo512,
 		data.HideAdmin, data.HideGithub, data.HideMemo, data.HideCatelogNav, data.JumpTargetBlank, data.BackgroundImage, data.DefaultLogo,
-		data.DefaultSearchEngine, data.ColorTheme, data.CardShowDuration, data.MemoFileDir, data.SaveBingWallpaper)
-	return err
+		data.DefaultSearchEngine, data.ColorTheme, data.CardShowDuration, data.MemoFileDir, data.SaveBingWallpaper, userID)
+	if err != nil {
+		return utils.CheckErr(err)
+	}
+	// 管理员修改了存储目录：所有用户的数据目录都跟着变
+	if actor.IsAdmin {
+		RefreshUsersRoot()
+	}
+	return nil
 }
 
 // normalizeStorageDir 校验并规范化存储目录：
@@ -181,19 +199,8 @@ func resolveStorageDir(configured, fallback string) string {
 	return filepath.Clean(dir)
 }
 
-// MemoFileDir 返回当前生效的便签附件存储目录
-func MemoFileDir() string {
-	if database.DB == nil {
-		return DefaultMemoFileDir
-	}
-	return resolveStorageDir(GetSetting().MemoFileDir, DefaultMemoFileDir)
-}
-
-// BingWallpaperDir 返回当前生效的必应每日壁纸存储目录：
-// 固定在便签附件存储目录下的「每日壁纸」子目录，不再单独配置
+// BingWallpaperDir 必应每日壁纸的存储目录（全局，所有用户共用同一张）：
+// 固定在存储目录下的「每日壁纸」子目录，存储目录由管理员在系统设置里配置
 func BingWallpaperDir() string {
-	if database.DB == nil {
-		return DefaultBingWallpaperDir
-	}
-	return filepath.Join(MemoFileDir(), bingWallpaperSubDir)
+	return filepath.Join(storageRoot(), bingWallpaperSubDir)
 }

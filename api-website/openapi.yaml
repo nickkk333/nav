@@ -1,7 +1,12 @@
 openapi: 3.1.0
 info:
   title: Nav API
-  description: Nav 导航系统的 API 文档
+  description: >-
+    Nav 导航系统的 API 文档。
+    多用户版本中，主页与后台的所有接口（除登录、登出、版本号外）都需要登录：
+    在请求头 `Authorization` 中携带登录返回的 JWT，或后台生成的 API Token。
+    图片与便签附件这类由浏览器 `<img>` / `<a>` 直接引用的 GET 接口，也可以使用登录时写入的
+    HttpOnly Cookie `nav_token` 鉴权（写操作只认请求头）。每个用户只能访问自己有权访问的数据。
   version: 1.0.0
 
 servers:
@@ -27,7 +32,10 @@ components:
           description: 图标地址（http 外链或本地图片地址），不含图片内容
         catelog:
           type: string
-          description: 所属分类名称
+          description: 所属分类名称（展示用）
+        catelogId:
+          type: integer
+          description: 所属分类 id（分类与工具的真实关联，0 表示未分类）
         desc:
           type: string
         sort:
@@ -35,6 +43,16 @@ components:
           description: 排序值，从 1 开始依次递增
         hide:
           type: boolean
+          description: 隐藏：只有管理员能设置，用于控制共享内容是否对普通用户可见；普通用户读到的永远是 false
+        ownerId:
+          type: integer
+          description: 归属：0 表示管理员维护的共享数据，大于 0 表示该用户的私有数据
+        ownerName:
+          type: string
+          description: 归属用户名（后台展示用）
+        showInDefault:
+          type: boolean
+          description: 是否在首页「默认」分类显示（普通用户拿到的是个人配置生效后的值）
 
     AddToolDto:
       type: object
@@ -93,6 +111,12 @@ components:
           type: integer
         hide:
           type: boolean
+          description: 隐藏：只有管理员能设置，用于控制共享分类是否对普通用户可见
+        ownerId:
+          type: integer
+          description: 归属：0 表示管理员维护的共享分类，大于 0 表示该用户的私有分类
+        ownerName:
+          type: string
 
     UpdateCatelogDto:
       type: object
@@ -295,7 +319,7 @@ paths:
     post:
       security: []
       summary: 用户登录
-      description: 用户名密码登录。请求体带 `remember: true` 时返回的 token 有效期 7 天，用于「自动登录（7 天免登录）」；否则有效期 1 天。
+      description: 用户名密码登录。请求体带 `remember: true` 时返回的 token 有效期 7 天，用于「保持登录（7 天免登录）」；否则有效期 1 天。登录成功后服务端同时写入 HttpOnly Cookie `nav_token`，供图片 / 附件等 GET 请求鉴权。
       requestBody:
         required: true
         content:
@@ -334,8 +358,7 @@ paths:
 
   /api/:
     get:
-      security: []
-      summary: 获取所有数据
+      summary: 获取首页数据（当前用户可见的卡片、分类与自己的站点设置）
       responses:
         "200":
           description: 成功获取所有数据
@@ -1077,7 +1100,7 @@ paths:
 
   /api/admin/tools/sort:
     put:
-      summary: 批量更新工具排序
+      summary: 批量更新工具排序（后台「工具管理」；普通用户只能给自己的工具排序）
       security:
         - BearerAuth: []
       requestBody:
@@ -1112,5 +1135,173 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+
+  /api/me:
+    get:
+      summary: 当前登录用户（id、用户名、角色）
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardResponse"
+
+  /api/user/tools/sort:
+    put:
+      summary: 首页拖动排序（只保存到当前用户的个人配置，不影响其他人）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  sort:
+                    type: integer
+      responses:
+        "200":
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardResponse"
+
+  /api/user/tool/{id}/showInDefault:
+    put:
+      summary: 设置卡片「是否在默认页显示」
+      description: 管理员设置的是工具自身的默认值（对所有看到这张共享卡片的用户生效）；普通用户设置只对自己生效。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - showInDefault
+              properties:
+                showInDefault:
+                  type: boolean
+      responses:
+        "200":
+          description: 保存成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardResponse"
+
+  /api/admin/users:
+    get:
+      summary: 全部用户（仅管理员，含唯一识别码）
+      responses:
+        "200":
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardResponse"
+        "403":
+          description: 仅管理员可操作
+    post:
+      summary: 创建用户（仅管理员）
+      description: 服务端生成 12 位唯一识别码作为初始密码，同时作为生成 API Token 的绑定依据，之后不会变化。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+              properties:
+                name:
+                  type: string
+      responses:
+        "200":
+          description: 创建成功，返回用户信息与唯一识别码
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardResponse"
+        "400":
+          description: 用户名不合法或已存在
+
+  /api/admin/users/{id}:
+    put:
+      summary: 管理员修改用户（用户名 / 重置密码，唯一识别码不变）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                password:
+                  type: string
+      responses:
+        "200":
+          description: 更新成功
+        "400":
+          description: 参数错误
+    delete:
+      summary: 删除用户及其全部数据（仅管理员，不能删除管理员账号）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: 删除成功
+        "400":
+          description: 不能删除管理员 / 用户不存在
+
+  /api/admin/users/{id}/token:
+    post:
+      summary: 管理员为指定用户生成 API Token
+      description: 生成的 Token 与用户唯一识别码绑定，只能访问该用户有权访问的数据；值只在生成时返回一次。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+              properties:
+                name:
+                  type: string
+      responses:
+        "200":
+          description: 生成成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandardResponse"
 security:
   - BearerAuth: []

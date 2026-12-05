@@ -45,13 +45,59 @@ type Token struct {
 	Name     string `json:"name"`
 	Value    string `json:"value"`
 	Disabled int    `json:"disabled"`
+	// OwnerId Token 所属用户 id：用它调用接口即以该用户身份操作，只能访问该用户有权访问的数据
+	OwnerId int `json:"ownerId"`
+	// OwnerName 所属用户名（后台展示用）
+	OwnerName string `json:"ownerName"`
+}
+
+// OwnerShared 共享数据的归属值：admin 维护、所有用户可见的工具 / 分类 / 搜索引擎
+const OwnerShared = 0
+
+// 用户角色：管理员（只有一个，可以管理全部数据与用户）/ 普通用户（只能管理自己的数据）
+const (
+	RoleAdmin = "admin"
+	RoleUser  = "user"
+)
+
+// Actor 当前请求的操作者：由登录态（JWT / Cookie）或 API Token 解析得到
+type Actor struct {
+	UserID  int
+	Name    string
+	IsAdmin bool
+}
+
+// OwnerID 新建数据的归属：admin 维护的是全站共享数据（0），普通用户新建的是自己的私有数据
+func (a Actor) OwnerID() int {
+	if a.IsAdmin {
+		return OwnerShared
+	}
+	return a.UserID
+}
+
+// CanManage 是否可管理某条数据：admin 可以管理全部用户的数据；普通用户只能管理自己的
+func (a Actor) CanManage(ownerID int) bool {
+	return a.IsAdmin || ownerID == a.UserID
+}
+
+// CanSee 是否可见：共享数据（归属 0）所有人可见，私有数据只有归属者与 admin 可见
+func (a Actor) CanSee(ownerID int) bool {
+	return ownerID == OwnerShared || a.CanManage(ownerID)
 }
 
 type User struct {
 	Id       int    `json:"id"`
 	Name     string `json:"name"`
-	Password string `json:"password"`
+	Password string `json:"-"`
+	// Role 角色：admin（管理员，只有一个）/ user（普通用户）
+	Role string `json:"role"`
+	// UniqueCode 唯一识别码：创建用户时生成，同时作为初始密码；用户修改密码后保持不变，
+	// 生成 API Token 时用它参与派生签名密钥。只有 admin 能看到（不会下发给普通用户本人）
+	UniqueCode string `json:"uniqueCode,omitempty"`
+	// CreatedAt 创建时间（毫秒时间戳）
+	CreatedAt int64 `json:"createdAt"`
 }
+
 type Img struct {
 	Id    int    `json:"id"`
 	Url   string `json:"url"`
@@ -72,14 +118,28 @@ type Tool struct {
 	Catelog  string `json:"catelog"`
 	Desc     string `json:"desc"`
 	Sort     int    `json:"sort"`
-	Hide     bool   `json:"hide"`
+	// Hide 隐藏：只有 admin 可以设置，用来控制共享内容是否对普通用户可见；普通用户读到的永远是 false
+	Hide bool `json:"hide"`
+	// OwnerId 归属：0 表示 admin 维护的共享数据，大于 0 表示该用户的私有数据
+	OwnerId int `json:"ownerId"`
+	// OwnerName 归属用户名（后台展示用）；共享数据为空
+	OwnerName string `json:"ownerName,omitempty"`
+	// CatelogId 所属分类 id（分类与工具的真实关联）；没有分类时为 0
+	CatelogId int `json:"catelogId"`
+	// ShowInDefault 是否在首页「默认」分类中显示。工具自身保存的是默认值（共享工具由 admin 设置），
+	// 普通用户还可以在 nav_user_tool 里保存只对自己生效的覆盖值，接口下发的是生效后的值
+	ShowInDefault bool `json:"showInDefault"`
 }
 
 type Catelog struct {
 	Id   int    `json:"id"`
 	Name string `json:"name"`
 	Sort int    `json:"sort"`
-	Hide bool   `json:"hide"`
+	// Hide 隐藏：只有 admin 可以设置；普通用户读到的永远是 false
+	Hide bool `json:"hide"`
+	// OwnerId 归属：0 表示 admin 维护的共享数据，大于 0 表示该用户的私有数据
+	OwnerId   int    `json:"ownerId"`
+	OwnerName string `json:"ownerName,omitempty"`
 }
 
 // 搜索引擎模型
@@ -91,11 +151,15 @@ type SearchEngine struct {
 	Logo       string `json:"logo"`
 	Sort       int    `json:"sort"`
 	Enabled    bool   `json:"enabled"`
+	// OwnerId 归属：0 表示 admin 维护的共享数据（启用的是所有人可见的引擎），大于 0 表示该用户的私有数据
+	OwnerId   int    `json:"ownerId"`
+	OwnerName string `json:"ownerName,omitempty"`
 }
 
-// 便签：单文档模式（id 固定为 1），多端通过后端同步，历史版本保留最近 N 条
+// 便签：每个用户一份单文档（id 固定为 1），多端通过后端同步，历史版本保留最近 N 条
 type Memo struct {
 	Id        int    `json:"id"`
+	UserId    int    `json:"-"`
 	Content   string `json:"content"`
 	Mode      string `json:"mode"`
 	UpdatedAt int64  `json:"updatedAt"`
@@ -104,6 +168,7 @@ type Memo struct {
 // MemoVersion 便签历史版本（本地误覆盖时可找回）
 type MemoVersion struct {
 	Id        int    `json:"id"`
+	UserId    int    `json:"-"`
 	Content   string `json:"content"`
 	Mode      string `json:"mode"`
 	CreatedAt int64  `json:"createdAt"`

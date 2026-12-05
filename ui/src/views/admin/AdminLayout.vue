@@ -3,6 +3,10 @@
     <el-header class="admin-header">
       <div class="admin-header-title">Nav 管理系统</div>
       <div class="admin-header-actions">
+        <span v-if="auth.user" class="admin-current-user">
+          {{ auth.user.name }}
+          <el-tag v-if="auth.isAdmin" size="small" type="success" effect="plain">管理员</el-tag>
+        </span>
         <el-button link :icon="HomeFilled" @click="router.push('/')">返回主页</el-button>
         <el-button link @click="handleLogout">
           <template #icon>
@@ -72,24 +76,35 @@ import {
   Key,
   Search,
   Setting,
+  UserFilled,
 } from '@element-plus/icons-vue'
+import { logout } from '../../api'
 import { useAdminStore } from '../../stores/admin'
+import { useAuthStore } from '../../stores/auth'
 import { useTableColumnsStore } from '../../stores/tableColumns'
 import { useIsMobile } from '../../composables/useIsMobile'
 
 const COLLAPSE_KEY = 'admin-sidebar-collapsed'
 
-const menus = [
-  { key: 'tools', path: '/admin/tools', label: '工具管理', icon: Box },
-  { key: 'categories', path: '/admin/categories', label: '分类管理', icon: Collection },
-  { key: 'search-engines', path: '/admin/search-engines', label: '搜索引擎管理', icon: Search },
-  { key: 'api-token', path: '/admin/api-token', label: 'API Token', icon: Key },
-  { key: 'settings', path: '/admin/settings', label: '系统设置', icon: Setting },
-]
+/** 菜单按角色显示：用户管理只有管理员能看（路由里也有同样的限制） */
+const menus = computed(() => {
+  const list = [
+    { key: 'tools', path: '/admin/tools', label: '工具管理', icon: Box },
+    { key: 'categories', path: '/admin/categories', label: '分类管理', icon: Collection },
+    { key: 'search-engines', path: '/admin/search-engines', label: '搜索引擎管理', icon: Search },
+    { key: 'api-token', path: '/admin/api-token', label: 'API Token', icon: Key },
+  ]
+  if (auth.isAdmin) {
+    list.push({ key: 'users', path: '/admin/users', label: '用户管理', icon: UserFilled })
+  }
+  list.push({ key: 'settings', path: '/admin/settings', label: '系统设置', icon: Setting })
+  return list
+})
 
 const route = useRoute()
 const router = useRouter()
 const adminStore = useAdminStore()
+const auth = useAuthStore()
 /** 手机布局：侧边栏改为顶部横向导航，且不支持折叠 */
 const isMobile = useIsMobile()
 
@@ -129,15 +144,23 @@ const toggleCollapse = () => {
   localStorage.setItem(COLLAPSE_KEY, String(collapsed.value))
 }
 
-const handleLogout = () => {
+const handleLogout = async () => {
+  try {
+    // 让服务端清掉图片 / 附件鉴权用的 Cookie
+    await logout()
+  } catch {
+    // 网络异常也照常退出本地登录态
+  }
   localStorage.removeItem('_token')
+  localStorage.removeItem('_user')
   adminStore.reset()
-  router.replace('/')
+  auth.reset()
+  router.replace('/login')
 }
 
-// ==================== 表格列配置：多设备端同步 ====================
-// 列配置存服务端，进入后台以及切回本设备（标签页重新可见 / 窗口重新获得焦点）时重新拉取，
-// 这样在其它设备上的改动会自动生效；只刷新列配置，不动表格里尚未保存的行编辑
+// ==================== 表格列配置：按用户保存在服务端 ====================
+// 列配置存服务端（每个用户一份），进入后台以及切回本设备（标签页重新可见 / 窗口重新获得焦点）时重新拉取，
+// 这样同一用户在其他设备上的改动会自动生效；只刷新列配置，不动表格里尚未保存的行编辑
 const tableColumns = useTableColumnsStore()
 const syncTableColumns = () => {
   void tableColumns.refresh()
@@ -145,7 +168,8 @@ const syncTableColumns = () => {
 const onVisibilityChange = () => {
   if (document.visibilityState === 'visible') syncTableColumns()
 }
-onMounted(() => {
+onMounted(async () => {
+  await auth.load()
   syncTableColumns()
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('focus', syncTableColumns)

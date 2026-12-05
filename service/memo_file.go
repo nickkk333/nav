@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"mime/multipart"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -60,7 +59,7 @@ func IsMemoScriptName(name string) bool {
 }
 
 // SaveMemoFile 保存便签上传的附件（图片或文档），返回保存后的文件名与原始文件名
-func SaveMemoFile(file *multipart.FileHeader) (MemoFileResult, error) {
+func SaveMemoFile(userID int, file *multipart.FileHeader) (MemoFileResult, error) {
 	ext, err := validateMemoFile(file)
 	if err != nil {
 		return MemoFileResult{}, err
@@ -69,7 +68,7 @@ func SaveMemoFile(file *multipart.FileHeader) (MemoFileResult, error) {
 	base := SafeImageFileName(strings.TrimSuffix(original, filepath.Ext(original)), "file")
 	// 文件名带时间戳与随机串：既避免重名覆盖，也让公开的附件地址无法被枚举
 	name := fmt.Sprintf("%s%d_%s_%s%s", memoFilePrefix, time.Now().UnixNano(), memoFileRandom(), base, ext)
-	dir := MemoFileDir()
+	dir := MemoFileDir(userID)
 	utils.PathExistsOrCreate(dir)
 	if err := copyUploadedFile(file, filepath.Join(dir, name)); err != nil {
 		logger.LogError("保存便签附件失败: %s", err)
@@ -97,16 +96,13 @@ func validateMemoFile(file *multipart.FileHeader) (string, error) {
 }
 
 // GetMemoFilePath 校验并返回便签附件的磁盘路径
-func GetMemoFilePath(name string) (string, bool) {
+func GetMemoFilePath(userID int, name string) (string, bool) {
 	if !isSafeMemoFileName(name) {
 		return "", false
 	}
-	path := filepath.Join(MemoFileDir(), name)
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return "", false
-	}
-	return path, true
+	// 只在该用户的数据目录里找（管理员找不到时回落到升级前的旧位置），不会读到其他用户的附件
+	path := userFile(userID, "memo-files", name)
+	return path, path != ""
 }
 
 // MemoFileDownloadName 取附件下载时建议使用的文件名：
