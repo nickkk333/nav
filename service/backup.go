@@ -109,6 +109,10 @@ func ImportBackupData(actor types.Actor, data types.BackupData) error {
 	if err = importTools(tx, actor, data.Tools); err != nil {
 		return err
 	}
+	// 历史导入可能补建过与已有分类同名的记录：合并成一条，避免分类管理里出现重名
+	if err = mergeDuplicateCatelogs(tx, actor); err != nil {
+		return err
+	}
 	if err = importSearchEngines(tx, actor, data.SearchEngines); err != nil {
 		return err
 	}
@@ -143,41 +147,12 @@ func importOwner(actor types.Actor, ownerID int) int {
 	return actor.OwnerID()
 }
 
-// importCatelogs 导入分类：工具是按分类归属的，所以「名称 + 归属」都相同的直接合并到已有记录上，避免出现重复分类
-func importCatelogs(tx *sql.Tx, actor types.Actor, catelogs []types.Catelog) error {
-	for _, catelog := range catelogs {
-		name := strings.TrimSpace(catelog.Name)
-		if name == "" {
-			continue
-		}
-		ownerID := importOwner(actor, catelog.OwnerId)
-		hide := catelog.Hide && actor.IsAdmin
-		var existId int64
-		err := tx.QueryRow(`SELECT id FROM nav_catelog WHERE name = ? AND owner_id = ?;`, name, ownerID).Scan(&existId)
-		switch {
-		case err == nil:
-			if _, err = tx.Exec(`UPDATE nav_catelog SET sort = ?, "hide" = ? WHERE id = ?;`, catelog.Sort, hide, existId); err != nil {
-				return err
-			}
-		case err == sql.ErrNoRows:
-			if _, err = tx.Exec(`INSERT INTO nav_catelog (name, sort, "hide", owner_id) VALUES (?, ?, ?, ?);`,
-				name, catelog.Sort, hide, ownerID); err != nil {
-				return err
-			}
-		default:
-			return err
-		}
-	}
-	return nil
-}
-
-// importCatelogId 为导入的工具确定分类 id：按分类名称在该归属可见的范围里找（先自己的，再共享的），
-// 找不到时补建一个归属相同的分类（追加到分类列表末尾）
-func importCatelogId(tx *sql.Tx, ownerID int, catelogName string) (int, error) {
-	name := strings.TrimSpace(catelogName)
-	if name == "" {
-		return 0, nil
-	}
+// findImportCatelogId 查找导入时可复用的分类 id（0 表示没有）：
+// 先按「名称 + 归属」找同归属的分类；普通用户导入时再找可见的共享分类。
+// 普通用户不能创建与共享分类同名的私有分类（见 catelogNameTaken），导入也必须遵守这条规则，
+// 否则管理员备份里的共享分类会被复制成一份同名私有分类。
+// 管理员导入别人的分类时保持原归属，不与共享分类合并，避免把别人的私有分类变成全站共享。
+func findImportCatelogId(tx *sql.Tx, actor types.Actor, ownerID int, name string) (int, error) {
 	var id int
 	err := tx.QueryRow(`SELECT id FROM nav_catelog WHERE name = ? AND owner_id = ? LIMIT 1;`, name, ownerID).Scan(&id)
 	if err == nil {
@@ -186,14 +161,65 @@ func importCatelogId(tx *sql.Tx, ownerID int, catelogName string) (int, error) {
 	if err != sql.ErrNoRows {
 		return 0, err
 	}
-	if ownerID != types.OwnerShared {
-		err = tx.QueryRow(`SELECT id FROM nav_catelog WHERE name = ? AND owner_id = 0 LIMIT 1;`, name).Scan(&id)
-		if err == nil {
-			return id, nil
+	if actor.IsAdmin || ownerID == types.OwnerShared {
+		return 0, nil
+	}
+	err = tx.QueryRow(`SELECT id FROM nav_catelog WHERE name = ? AND owner_id = 0 AND IFNULL("hide", 0) = 0 LIMIT 1;`, name).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if err != sql.ErrNoRows {
+		return 0, err
+	}
+	return 0, nil
+}
+
+// importCatelogs 导入分类：工具是按分类归属的，所以同名分类直接合并到已有记录上，避免出现重复分类。
+// 普通用户导入时与同名的可见共享分类合并（不修改共享分类的排序与隐藏，那些由管理员维护）。
+func importCatelogs(tx *sql.Tx, actor types.Actor, catelogs []types.Catelog) error {
+	for _, catelog := range catelogs {
+		name := strings.TrimSpace(catelog.Name)
+		if name == "" {
+			continue
 		}
-		if err != sql.ErrNoRows {
-			return 0, err
+		ownerID := importOwner(actor, catelog.OwnerId)
+		existId, err := findImportCatelogId(tx, actor, ownerID, name)
+		if err != nil {
+			return err
 		}
+		if existId > 0 {
+			var existOwner int
+			if err = tx.QueryRow(`SELECT owner_id FROM nav_catelog WHERE id = ?;`, existId).Scan(&existOwner); err != nil {
+				return err
+			}
+			// 合并到共享分类时不动它：共享分类的排序、隐藏由管理员维护
+			if existOwner != ownerID {
+				continue
+			}
+			hide := catelog.Hide && actor.IsAdmin
+			if _, err = tx.Exec(`UPDATE nav_catelog SET sort = ?, "hide" = ? WHERE id = ?;`, catelog.Sort, hide, existId); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err = tx.Exec(`INSERT INTO nav_catelog (name, sort, "hide", owner_id) VALUES (?, ?, ?, ?);`,
+			name, catelog.Sort, catelog.Hide && actor.IsAdmin, ownerID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// importCatelogId 为导入的工具确定分类 id：按分类名称在该归属可见的范围里找（先自己的，再共享的），
+// 找不到时补建一个归属相同的分类（追加到分类列表末尾）
+func importCatelogId(tx *sql.Tx, actor types.Actor, ownerID int, catelogName string) (int, error) {
+	name := strings.TrimSpace(catelogName)
+	if name == "" {
+		return 0, nil
+	}
+	id, err := findImportCatelogId(tx, actor, ownerID, name)
+	if err != nil || id > 0 {
+		return id, err
 	}
 	// 备份里没有这个分类：补建记录，归属与工具一致
 	res, err := tx.Exec(`INSERT INTO nav_catelog (name, sort, "hide", owner_id)
@@ -203,6 +229,106 @@ func importCatelogId(tx *sql.Tx, ownerID int, catelogName string) (int, error) {
 	}
 	newId, err := res.LastInsertId()
 	return int(newId), err
+}
+
+// mergeCatelogInto 把工具改指向保留的分类，然后删除多余的同名分类
+func mergeCatelogInto(tx *sql.Tx, keepId, dropId int) error {
+	if keepId == dropId {
+		return nil
+	}
+	var keepName string
+	if err := tx.QueryRow(`SELECT name FROM nav_catelog WHERE id = ?;`, keepId).Scan(&keepName); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE nav_table SET catelog_id = ?, catelog = ? WHERE catelog_id = ?;`, keepId, keepName, dropId); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM nav_catelog WHERE id = ?;`, dropId)
+	return err
+}
+
+// mergeDuplicateCatelogs 合并导入后同一范围内重名的分类：
+//   - 同一归属下重名的分类保留 id 最小的一条，工具改指向保留的分类后删除多余记录
+//   - 普通用户自己名下与可见共享分类重名的分类并入共享分类（修复前导入时补建出来的副本）
+//
+// 这样重复导入、或修复前已经导入过的数据都不会留下同名分类。
+func mergeDuplicateCatelogs(tx *sql.Tx, actor types.Actor) error {
+	// 普通用户只处理共享分类和自己的；管理员能管理全部数据
+	ownerWhere := `owner_id = 0 OR owner_id = ?`
+	ownerArgs := []any{actor.UserID}
+	if actor.IsAdmin {
+		ownerWhere, ownerArgs = `1 = 1`, nil
+	}
+	rows, err := tx.Query(`SELECT id, name, owner_id FROM nav_catelog WHERE `+ownerWhere+` ORDER BY owner_id, name, id;`, ownerArgs...)
+	if err != nil {
+		return err
+	}
+	type catelogKey struct {
+		name    string
+		ownerID int
+	}
+	type catelogRow struct {
+		id  int
+		key catelogKey
+	}
+	kept := make(map[catelogKey]int)
+	var dups [][2]int // [保留的分类 id, 待合并的分类 id]
+	for rows.Next() {
+		var row catelogRow
+		if err = rows.Scan(&row.id, &row.key.name, &row.key.ownerID); err != nil {
+			rows.Close()
+			return err
+		}
+		if keepId, ok := kept[row.key]; ok {
+			dups = append(dups, [2]int{keepId, row.id})
+			continue
+		}
+		kept[row.key] = row.id
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, pair := range dups {
+		if err = mergeCatelogInto(tx, pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+
+	if actor.IsAdmin {
+		return nil
+	}
+	// 普通用户自己名下与可见共享分类重名的分类并入共享分类（与 AddCatelog 的重名规则一致）
+	rows, err = tx.Query(`SELECT own.id, shared.id FROM nav_catelog own
+		JOIN nav_catelog shared ON shared.name = own.name AND shared.owner_id = 0 AND IFNULL(shared."hide", 0) = 0
+		WHERE own.owner_id = ? ORDER BY own.id, shared.id;`, actor.UserID)
+	if err != nil {
+		return err
+	}
+	merged := make(map[int]int) // 自己的分类 id -> 共享分类 id
+	var pairs [][2]int
+	for rows.Next() {
+		var ownId, sharedId int
+		if err = rows.Scan(&ownId, &sharedId); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, ok := merged[ownId]; ok {
+			continue
+		}
+		merged[ownId] = sharedId
+		pairs = append(pairs, [2]int{sharedId, ownId})
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, pair := range pairs {
+		if err = mergeCatelogInto(tx, pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // importTools 导入工具：同 id 覆盖（只覆盖当前用户有权管理的记录），没出现在备份里的工具保持不动
@@ -215,7 +341,7 @@ func importTools(tx *sql.Tx, actor types.Actor, tools []types.Tool) error {
 		ownerID := importOwner(actor, tool.OwnerId)
 		hide := tool.Hide && actor.IsAdmin
 		internalUrl := strings.TrimSpace(tool.InternalUrl)
-		catelogId, err := importCatelogId(tx, ownerID, tool.Catelog)
+		catelogId, err := importCatelogId(tx, actor, ownerID, tool.Catelog)
 		if err != nil {
 			return err
 		}

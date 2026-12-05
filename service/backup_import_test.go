@@ -92,3 +92,87 @@ func TestImportBackupMergesProductivity(t *testing.T) {
 		t.Fatalf("清理临时目录失败: %v", rmErr)
 	}
 }
+
+// 导入工具时的分类合并：
+// 普通用户导入管理员备份（分类/工具都是共享归属）时应复用已有的同名共享分类，
+// 不能再补建一份同名私有分类；修复前已经导入产生的同名分类也会在下次导入时并入共享分类。
+func TestImportToolsMergesCatelogsByName(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminID := database.AdminID()
+	admin := types.Actor{UserID: adminID, IsAdmin: true}
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "置顶", Sort: -1}); err != nil {
+		t.Fatalf("添加共享分类失败: %v", err)
+	}
+	shared, ok := getCatelogWhere(`name = ? AND owner_id = 0`, "置顶")
+	if !ok {
+		t.Fatal("共享分类应已创建")
+	}
+	user, err := CreateUser("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob := types.Actor{UserID: user.Id}
+
+	catelogCount := func(name string) int {
+		var count int
+		if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_catelog WHERE name = ?;`, name).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	// 管理员导出的备份：分类与工具都带共享归属
+	backup := types.BackupData{
+		Version:  backupVersion,
+		Catelogs: []types.Catelog{{Name: "置顶", Sort: 1, OwnerId: types.OwnerShared}},
+		Tools: []types.Tool{{
+			Name: "GitHub", Url: "https://github.com", Catelog: "置顶", CatelogId: shared.Id,
+			OwnerId: types.OwnerShared, Sort: 1, ShowInDefault: true,
+		}},
+	}
+	if err := ImportBackupData(bob, backup); err != nil {
+		t.Fatalf("导入失败: %v", err)
+	}
+
+	if count := catelogCount("置顶"); count != 1 {
+		t.Fatalf("同名分类应合并为一条，实际 %d 条", count)
+	}
+	var toolId, catelogId, ownerId int
+	if err := database.DB.QueryRow(`SELECT id, catelog_id, owner_id FROM nav_table WHERE name = 'GitHub';`).
+		Scan(&toolId, &catelogId, &ownerId); err != nil {
+		t.Fatal(err)
+	}
+	if catelogId != shared.Id || ownerId != user.Id {
+		t.Fatalf("工具应归属 bob 并挂在共享分类上：catelog_id=%d owner_id=%d", catelogId, ownerId)
+	}
+
+	// 模拟修复前已经导入过的数据：一条同名私有分类，工具也挂在它上面
+	res, err := database.DB.Exec(`INSERT INTO nav_catelog (name, sort, "hide", owner_id) VALUES ('置顶', 2, 0, ?);`, user.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dupId, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec(`UPDATE nav_table SET catelog_id = ? WHERE id = ?;`, dupId, toolId); err != nil {
+		t.Fatal(err)
+	}
+
+	// 再次导入（同 id 覆盖）后，同名分类应并回共享分类
+	backup.Tools[0].Id = toolId
+	if err := ImportBackupData(bob, backup); err != nil {
+		t.Fatalf("再次导入失败: %v", err)
+	}
+	if count := catelogCount("置顶"); count != 1 {
+		t.Fatalf("再次导入后同名分类应合并为一条，实际 %d 条", count)
+	}
+	if err := database.DB.QueryRow(`SELECT catelog_id FROM nav_table WHERE id = ?;`, toolId).Scan(&catelogId); err != nil {
+		t.Fatal(err)
+	}
+	if catelogId != shared.Id {
+		t.Fatalf("工具应改挂到共享分类 %d，实际 %d", shared.Id, catelogId)
+	}
+}
