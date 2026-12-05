@@ -333,6 +333,8 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  /* 空占位与有分类名时分隔栏同高：普通分类标签页也保留这块高度，卡片起始位置与默认栏一致 */
+  min-height: 22px;
   margin-bottom: 12px;
   /* 分类名字体加大：13px -> 16px */
   font-size: 16px;
@@ -728,6 +730,7 @@ body.card-dragging .content.cards .card-box.card-editable {
 
 /* 精简模式下分隔栏更紧凑 */
 .content.cards.compact-grid .cards-group-divider {
+  min-height: 19px;
   margin-bottom: 8px;
   font-size: 14px;
   line-height: 19px;

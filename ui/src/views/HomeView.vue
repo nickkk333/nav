@@ -30,10 +30,16 @@
         >
           <Loading v-if="loading" />
           <div v-for="group in cardGroups" :key="group.key" class="cards-group-wraper">
-            <div v-if="group.name" class="cards-group-divider" aria-hidden="true">
-              <span class="cards-group-divider-line"></span>
-              <span class="cards-group-divider-name">{{ displayCatelog(group.name) }}</span>
-              <span class="cards-group-divider-line"></span>
+            <div
+              v-if="group.name || (showCatelogDividerPlaceholder && group.items.length)"
+              class="cards-group-divider"
+              aria-hidden="true"
+            >
+              <template v-if="group.name">
+                <span class="cards-group-divider-line"></span>
+                <span class="cards-group-divider-name">{{ displayCatelog(group.name) }}</span>
+                <span class="cards-group-divider-line"></span>
+              </template>
             </div>
             <div class="cards-group" :ref="(el) => setGroupEl(group.key, el)">
               <ToolCard
@@ -425,6 +431,11 @@ interface CardGroup {
 
 /** 默认栏（默认标签且未搜索）需要按分类分组展示 */
 const groupByCatelog = computed(() => !isSearching.value && currTag.value === DEFAULT_TAG_ID)
+
+/** 普通分类标签页只有一个分组、没有分类分隔栏：补一个同高的空占位，让卡片起始位置与默认栏一致（只影响间距，不显示内容） */
+const showCatelogDividerPlaceholder = computed(
+  () => !groupByCatelog.value && currTag.value !== DEFAULT_TAG_ID
+)
 
 /**
  * 默认栏按分类顺序分组：同一分类的工具排在一起，不同分类各占一块并用 “---分类名---” 分隔栏区分
