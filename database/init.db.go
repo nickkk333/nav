@@ -55,11 +55,25 @@ func InitDB() {
 		CREATE TABLE IF NOT EXISTS nav_user (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT,
-			password TEXT
+			password TEXT,
+			role TEXT NOT NULL DEFAULT 'user',
+			unique_code TEXT,
+			created_at INTEGER NOT NULL DEFAULT 0
 		);
 		`
 	_, err = DB.Exec(sql_create_table)
 	utils.CheckErr(err)
+
+	// 用户表结构升级-多用户：角色（admin / user）、唯一识别码、创建时间
+	if !columnExists("nav_user", "role") {
+		DB.Exec(`ALTER TABLE nav_user ADD COLUMN role TEXT NOT NULL DEFAULT 'user';`)
+	}
+	if !columnExists("nav_user", "unique_code") {
+		DB.Exec(`ALTER TABLE nav_user ADD COLUMN unique_code TEXT;`)
+	}
+	if !columnExists("nav_user", "created_at") {
+		DB.Exec(`ALTER TABLE nav_user ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;`)
+	}
 	// setting 表
 	sql_create_table = `
 	CREATE TABLE IF NOT EXISTS nav_setting (
@@ -85,6 +99,10 @@ func InitDB() {
 	`
 	_, err = DB.Exec(sql_create_table)
 	utils.CheckErr(err)
+	// 设置表结构升级-多用户：每条设置属于一个用户（0 = admin 的全局默认设置）
+	if !columnExists("nav_setting", "user_id") {
+		DB.Exec(`ALTER TABLE nav_setting ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0;`)
+	}
 	// 检查并添加列
 	if !columnExists("nav_setting", "logo192") {
 		DB.Exec(`ALTER TABLE nav_setting ADD COLUMN logo192 TEXT;`)
@@ -166,6 +184,14 @@ func InitDB() {
 	_, err = DB.Exec(sql_create_table)
 	utils.CheckErr(err)
 
+	// tools数据表结构升级-多用户：归属用户（0 = admin 共享数据）与「是否在默认分类显示」
+	if !columnExists("nav_table", "owner_id") {
+		DB.Exec(`ALTER TABLE nav_table ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 0;`)
+	}
+	if !columnExists("nav_table", "show_in_default") {
+		DB.Exec(`ALTER TABLE nav_table ADD COLUMN show_in_default BOOLEAN NOT NULL DEFAULT 1;`)
+	}
+
 	// tools数据表结构升级-20230327
 	if !columnExists("nav_table", "sort") {
 		DB.Exec(`ALTER TABLE nav_table ADD COLUMN sort INTEGER;`)
@@ -204,6 +230,11 @@ func InitDB() {
 			`
 	_, err = DB.Exec(sql_create_table)
 	utils.CheckErr(err)
+
+	// 分类表结构升级-多用户：归属用户（0 = admin 共享数据）
+	if !columnExists("nav_catelog", "owner_id") {
+		DB.Exec(`ALTER TABLE nav_catelog ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 0;`)
+	}
 
 	// 分类表表结构升级-20230327
 	if !columnExists("nav_catelog", "sort") {
@@ -244,6 +275,10 @@ func InitDB() {
 		`
 	_, err = DB.Exec(sql_create_table)
 	utils.CheckErr(err)
+	// API Token 表结构升级-多用户：owner_id 表示该 Token 代表的用户（0 = admin）
+	if !columnExists("nav_api_token", "owner_id") {
+		DB.Exec(`ALTER TABLE nav_api_token ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 0;`)
+	}
 	// 搜索引擎表
 	sql_create_table = `
 		CREATE TABLE IF NOT EXISTS nav_search_engine (
@@ -253,11 +288,20 @@ func InitDB() {
 			queryParam TEXT NOT NULL,
 			logo TEXT,
 			sort INTEGER NOT NULL DEFAULT 0,
-			enabled BOOLEAN NOT NULL DEFAULT 1
+			enabled BOOLEAN NOT NULL DEFAULT 1,
+			owner_id INTEGER NOT NULL DEFAULT 0,
+			shared BOOLEAN NOT NULL DEFAULT 1
 		);
 		`
 	_, err = DB.Exec(sql_create_table)
 	utils.CheckErr(err)
+	// 搜索引擎表结构升级-多用户：归属用户；admin 的引擎可用 shared 控制是否对普通用户可见
+	if !columnExists("nav_search_engine", "owner_id") {
+		DB.Exec(`ALTER TABLE nav_search_engine ADD COLUMN owner_id INTEGER NOT NULL DEFAULT 0;`)
+	}
+	if !columnExists("nav_search_engine", "shared") {
+		DB.Exec(`ALTER TABLE nav_search_engine ADD COLUMN shared BOOLEAN NOT NULL DEFAULT 1;`)
+	}
 
 	// 网站配置表
 	sql_create_table = `
@@ -271,6 +315,11 @@ func InitDB() {
 		`
 	_, err = DB.Exec(sql_create_table)
 	utils.CheckErr(err)
+
+	// 网站配置表结构升级-多用户：每条配置属于一个用户（0 = admin）
+	if !columnExists("nav_site_config", "user_id") {
+		DB.Exec(`ALTER TABLE nav_site_config ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0;`)
+	}
 
 	// 网站配置表结构升级 - 添加compactMode列
 	if !columnExists("nav_site_config", "compactMode") {
@@ -291,19 +340,40 @@ func InitDB() {
 	_, err = DB.Exec(`
 		CREATE TABLE IF NOT EXISTS nav_memo (
 			id INTEGER PRIMARY KEY,
+			user_id INTEGER NOT NULL DEFAULT 0,
 			content TEXT NOT NULL DEFAULT '',
 			mode TEXT NOT NULL DEFAULT 'simple',
 			updated_at INTEGER NOT NULL DEFAULT 0
 		);
 		`)
 	utils.CheckErr(err)
+	// 便签表结构升级-多用户：每个用户一份便签（0 = admin）
+	if !columnExists("nav_memo", "user_id") {
+		DB.Exec(`ALTER TABLE nav_memo ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0;`)
+	}
 	// 便签历史版本表：误覆盖时可找回，只保留最近 N 条（见 service.MemoVersionLimit）
 	_, err = DB.Exec(`
 		CREATE TABLE IF NOT EXISTS nav_memo_version (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL DEFAULT 0,
 			content TEXT NOT NULL DEFAULT '',
 			mode TEXT NOT NULL DEFAULT 'simple',
 			created_at INTEGER NOT NULL DEFAULT 0
+		);
+		`)
+	utils.CheckErr(err)
+	if !columnExists("nav_memo_version", "user_id") {
+		DB.Exec(`ALTER TABLE nav_memo_version ADD COLUMN user_id INTEGER NOT NULL DEFAULT 0;`)
+	}
+
+	// 用户首页个性化：共享卡片的排序与「默认分类显示」覆盖，按用户独立保存
+	_, err = DB.Exec(`
+		CREATE TABLE IF NOT EXISTS nav_user_tool (
+			user_id INTEGER NOT NULL,
+			tool_id INTEGER NOT NULL,
+			sort INTEGER NOT NULL DEFAULT 0,
+			show_in_default BOOLEAN NOT NULL DEFAULT 1,
+			PRIMARY KEY (user_id, tool_id)
 		);
 		`)
 	utils.CheckErr(err)
@@ -362,6 +432,14 @@ func InitDB() {
 		}
 	}
 	rows.Close()
+	// 多用户升级：老库里的用户默认都是普通用户，再保证至少有一个管理员
+	DB.Exec(`UPDATE nav_user SET role = 'user' WHERE role IS NULL OR TRIM(role) = '';`)
+	var adminCount int
+	if err = DB.QueryRow(`SELECT COUNT(*) FROM nav_user WHERE role = 'admin';`).Scan(&adminCount); err == nil && adminCount == 0 {
+		DB.Exec(`UPDATE nav_user SET role = 'admin' WHERE id = (SELECT MIN(id) FROM nav_user);`)
+	}
+	DB.Exec(`UPDATE nav_user SET created_at = CAST(strftime('%s', 'now') AS INTEGER) WHERE created_at IS NULL OR created_at = 0;`)
+
 	// 如果不存在设置，就初始化
 	sql_get_setting := `
 		SELECT * FROM nav_setting;
@@ -413,6 +491,15 @@ func InitDB() {
 		`CREATE INDEX IF NOT EXISTS idx_nav_api_token_value ON nav_api_token(value);`,
 		`CREATE INDEX IF NOT EXISTS idx_nav_user_name ON nav_user(name);`,
 		`CREATE INDEX IF NOT EXISTS idx_nav_memo_version_created ON nav_memo_version(created_at DESC, id DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_table_owner ON nav_table(owner_id, sort, id);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_catelog_owner ON nav_catelog(owner_id, sort, id);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_search_engine_owner ON nav_search_engine(owner_id, sort, id);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_setting_user ON nav_setting(user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_site_config_user ON nav_site_config(user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_memo_user ON nav_memo(user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_memo_version_user ON nav_memo_version(user_id, created_at DESC, id DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_user_tool_user ON nav_user_tool(user_id, sort);`,
+		`CREATE INDEX IF NOT EXISTS idx_nav_api_token_owner ON nav_api_token(owner_id);`,
 	}
 	for _, idx := range indexes {
 		if _, err := DB.Exec(idx); err != nil {

@@ -16,6 +16,11 @@
     <el-table v-loading="loading" :data="tokens" row-key="id">
       <el-table-column v-if="isCol('id')" prop="id" label="序号" width="90" />
       <el-table-column v-if="isCol('name')" prop="name" label="名称" width="180" />
+      <el-table-column label="所属用户" width="130">
+        <template #default="{ row }">
+          <span>{{ row.ownerName || (row.ownerId === 0 ? 'admin' : row.ownerId) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column v-if="isCol('value')" label="值" min-width="320">
         <template #default="{ row }">
           <div class="token-value">
@@ -43,6 +48,13 @@
       <el-form-item label="名称" prop="name">
         <el-input v-model="form.name" placeholder="请输入 API Token 名称" />
       </el-form-item>
+      <el-form-item v-if="isAdmin" label="所属用户">
+        <el-select v-model="form.ownerId" style="width: 100%" placeholder="选择该 Token 代表的用户">
+          <el-option label="admin（管理员自己）" :value="0" />
+          <el-option v-for="user in otherUsers" :key="user.id" :label="user.name" :value="user.id" />
+        </el-select>
+        <div class="form-tip">为某个用户生成 Token 后，把 Token 交给对方，对方即可用它（例如浏览器扩展）以自己的身份添加工具。</div>
+      </el-form-item>
     </el-form>
     <template #footer>
       <el-button @click="showAdd = false">取消</el-button>
@@ -62,7 +74,7 @@ import { useTableColumnsStore } from '../../stores/tableColumns'
 import type { TableColumnOption } from '../../stores/tableColumns'
 import TableColumnSettings from '../../components/TableColumnSettings.vue'
 import { useIsMobile } from '../../composables/useIsMobile'
-import type { Token } from '../../types'
+import type { Token, User } from '../../types'
 
 /** API Token 表格可隐藏的列 */
 const tokenColumns: TableColumnOption[] = [
@@ -76,13 +88,16 @@ const isCol = (key: string) => cols.isVisible('apiToken', key)
 const adminStore = useAdminStore()
 /** 手机布局：操作列不再固定到右侧（固定列会遮住窄屏里本就不多的内容） */
 const isMobile = useIsMobile()
+const isAdmin = computed(() => adminStore.isAdmin)
+/** 管理员可为其他用户生成 Token；普通用户只能给自己生成 */
+const otherUsers = computed(() => (adminStore.store.users ?? []).filter((user: User) => user.role !== 'admin'))
 const loading = computed(() => adminStore.loading)
 const tokens = computed<Token[]>(() => adminStore.store.tokens ?? [])
 
 const formRef = ref<FormInstance>()
 const showAdd = ref(false)
 const requestLoading = ref(false)
-const form = reactive({ name: '' })
+const form = reactive({ name: '', ownerId: 0 })
 
 const rules: FormRules = {
   name: [{ required: true, message: '请输入 API Token 名称', trigger: 'blur' }],
@@ -98,6 +113,7 @@ const reload = async () => {
 
 const openAdd = () => {
   form.name = ''
+  form.ownerId = 0
   showAdd.value = true
 }
 
@@ -108,7 +124,7 @@ const handleCreate = async () => {
   }
   requestLoading.value = true
   try {
-    await fetchAddApiToken({ name: form.name })
+    await fetchAddApiToken({ name: form.name, ownerId: isAdmin.value ? form.ownerId : undefined })
     ElMessage.success('添加成功!')
     showAdd.value = false
   } catch (error) {

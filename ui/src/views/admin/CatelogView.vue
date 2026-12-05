@@ -9,7 +9,7 @@
         <div class="card-header-right">
           <el-button type="primary" :icon="Plus" @click="openAdd">添加</el-button>
           <el-button :icon="Refresh" @click="reload">刷新</el-button>
-          <TableColumnSettings table-key="categories" :columns="catelogColumns" />
+          <TableColumnSettings table-key="categories" :columns="visibleCatelogColumns" />
         </div>
       </div>
     </template>
@@ -32,7 +32,8 @@
         </template>
         <template #default="{ row }">
           <div class="sort-cell">
-            <el-icon class="drag-handle"><Rank /></el-icon>
+            <!-- 共享分类由管理员排序，普通用户只能拖动自己的分类 -->
+            <el-icon v-if="canManage(row)" class="drag-handle"><Rank /></el-icon>
             <span class="sort-value">{{ row.sort ?? 0 }}</span>
           </div>
         </template>
@@ -42,7 +43,12 @@
           <el-input v-model="row.name" placeholder="请输入分类名称" @change="saveRow(row)" />
         </template>
       </el-table-column>
-      <el-table-column v-if="isCol('hide')" width="76" align="center">
+      <el-table-column v-if="isAdmin" label="归属" width="100">
+        <template #default="{ row }">
+          <span class="readonly-cell">{{ row.ownerName || (row.ownerId === 0 ? 'admin' : row.ownerId) }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="isAdmin && isCol('hide')" width="76" align="center">
         <template #header>
           <span class="column-with-tip">
             隐藏
@@ -63,6 +69,7 @@
             <el-button link type="info" @click="revertRow(row)">撤销</el-button>
           </template>
           <el-popconfirm
+            v-if="canManage(row)"
             :title="`确定要删除分类 ${row.name} 及其下的所有工具吗？`"
             @confirm="handleDelete(row.id)"
           >
@@ -70,6 +77,7 @@
               <el-button link type="danger">删除</el-button>
             </template>
           </el-popconfirm>
+          <span v-else class="cell-status">共享</span>
         </template>
       </el-table-column>
     </el-table>
@@ -88,8 +96,8 @@
           <el-input-number v-model="addForm.sort" :min="-1" :step="1" controls-position="right" />
         </el-tooltip>
       </el-form-item>
-      <el-form-item label="隐藏">
-        <el-tooltip content="开启后主页不再展示该分类及其下的工具（登录与否都一样），后台管理仍可见；该分类下的工具会一起被隐藏" placement="top">
+      <el-form-item v-if="isAdmin" label="隐藏">
+        <el-tooltip content="开启后普通用户看不到该共享分类及其下的工具；仅管理员可设置" placement="top">
           <el-switch v-model="addForm.hide" inline-prompt active-text="开" inactive-text="关" />
         </el-tooltip>
       </el-form-item>
@@ -138,6 +146,10 @@ const catelogColumns: TableColumnOption[] = [
   { key: 'name', label: '名称' },
   { key: 'hide', label: '隐藏' },
 ]
+/** 「隐藏」只对管理员有意义：普通用户的列设置里不出现这一项 */
+const visibleCatelogColumns = computed<TableColumnOption[]>(() =>
+  isAdmin.value ? catelogColumns : catelogColumns.filter((column) => column.key !== 'hide')
+)
 const cols = useTableColumnsStore()
 const isCol = (key: string) => cols.isVisible('categories', key)
 
@@ -145,6 +157,10 @@ const adminStore = useAdminStore()
 /** 手机布局：操作列不再固定到右侧（固定列会遮住窄屏里本就不多的内容） */
 const isMobile = useIsMobile()
 const loading = computed(() => adminStore.loading)
+const isAdmin = computed(() => adminStore.isAdmin)
+const currentUserId = computed(() => Number(adminStore.store.user?.id ?? 0))
+/** 能否删除/管理该分类：admin 全部可管，普通用户只能管自己的 */
+const canManage = (row: Catelog) => isAdmin.value || row.ownerId === currentUserId.value
 const catelogs = computed<Catelog[]>(() => adminStore.store.catelogs ?? [])
 /** 表格数据：按排序值升序，拖动后立即按新顺序渲染 */
 const sortedCatelogs = computed<Catelog[]>(() =>
@@ -235,6 +251,8 @@ const pickRow = (row: Catelog): Catelog => ({
   name: row.name,
   sort: row.sort,
   hide: row.hide,
+  ownerId: row.ownerId,
+  ownerName: row.ownerName,
 })
 
 /** 数据（重新）加载后重建快照 */

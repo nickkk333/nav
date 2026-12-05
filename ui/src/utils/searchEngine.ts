@@ -15,6 +15,8 @@ const defaultEngines: SearchEngine[] = [
     logo: '/baidu.ico',
     sort: 1,
     enabled: true,
+    ownerId: 0,
+    shared: true,
   },
   {
     id: 2,
@@ -24,6 +26,8 @@ const defaultEngines: SearchEngine[] = [
     logo: '/bing.ico',
     sort: 2,
     enabled: true,
+    ownerId: 0,
+    shared: true,
   },
   {
     id: 3,
@@ -33,6 +37,8 @@ const defaultEngines: SearchEngine[] = [
     logo: '/google.ico',
     sort: 3,
     enabled: true,
+    ownerId: 0,
+    shared: true,
   },
 ]
 
@@ -84,6 +90,8 @@ export const generateSearchEngineCards = async (searchString: string): Promise<T
         catelog: '默认',
         sort: engine.sort,
         hide: false,
+        ownerId: 0,
+        showInDefault: true,
       }))
   } catch (error) {
     console.error('生成搜索引擎卡片失败:', error)
@@ -91,14 +99,14 @@ export const generateSearchEngineCards = async (searchString: string): Promise<T
   }
 }
 
-// 解析后的「默认搜索引擎」缓存（来自公开接口 /searchEngines/default，后端按设置解析）
+// 解析后的「默认搜索引擎」缓存（来自接口 /searchEngines/default，后端按设置解析）
 // 回车（考虑启用）与 Ctrl+Enter（不考虑启用）两种解析分别缓存
 let enterEngineCache: SearchEngine | null = null
 let enterEngineExpiry = 0
 let ctrlEngineCache: SearchEngine | null = null
 let ctrlEngineExpiry = 0
 
-/** 获取解析后的默认搜索引擎（带缓存）：后端按后台设置解析，未登录也能用 */
+/** 获取解析后的默认搜索引擎（带缓存）：后端按后台设置解析 */
 const getDefaultEngine = async (ignoreEnabled: boolean): Promise<SearchEngine> => {
   const now = Date.now()
   if (ignoreEnabled) {
@@ -125,7 +133,7 @@ const getDefaultEngine = async (ignoreEnabled: boolean): Promise<SearchEngine> =
 
 /**
  * 解析应使用哪个搜索引擎作为「默认」，返回它对给定关键词的搜索地址；keyword 为空时返回 null。
- * 解析交由后端公开接口 /searchEngines/default 完成：
+ * 解析交由后端接口 /searchEngines/default 完成：
  * - ignoreEnabled=false（回车）：自动优先第一个启用的、无启用则用所有已存在引擎的第一个；特定引擎不论启用与否直接用选中的；
  * - ignoreEnabled=true（Ctrl+Enter）：不考虑是否有启用的，自动用所有已存在引擎的第一个、特定用选中的。
  */

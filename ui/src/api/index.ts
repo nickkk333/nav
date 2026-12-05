@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import { clearAuthToken, getAuthToken } from '../utils/auth'
 import type { AdminData, ApiResult, BackupData, BackupImportResult, Catelog, HomeData, Memo, MemoFile, MemoVersion, SearchEngine, Token, Tool, UrlInfo, User } from '../types'
 
 export const http = axios.create({
@@ -9,25 +10,25 @@ export const http = axios.create({
 
 // 请求拦截器：带上登录凭证
 http.interceptors.request.use((config) => {
-  const token = window.localStorage.getItem('_token')
+  const token = getAuthToken()
   if (token) {
     config.headers.Authorization = token
   }
   return config
 })
 
-// 响应拦截器：仅在后台页面登录失效时回到登录页
-// 前台根路径（主页）即使有接口返回 401 也留在原地，不跳登录页
+// 响应拦截器：任何页面登录失效都清掉登录态并回到登录页
+// （主页与后台一样需要登录，不再区分前台/后台）
 http.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error?.response?.status === 401) {
-      window.localStorage.removeItem('_token')
-      if (window.location.pathname.startsWith('/admin')) {
-        window.location.href = '/login'
-      } else {
-        // 前台登录态失效：通知页面更新（隐藏便签、退出编辑），不弹「未登录」提示
-        window.dispatchEvent(new Event('nav:unauthorized'))
+      clearAuthToken()
+      // 通知页面更新（隐藏便签、退出编辑），随后由登录页重新登录
+      window.dispatchEvent(new Event('nav:unauthorized'))
+      if (window.location.pathname !== '/login') {
+        const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
+        window.location.replace(`/login?redirect=${encodeURIComponent(current)}`)
       }
     }
     return Promise.reject(error)
@@ -82,7 +83,7 @@ export const fetchGetEnabledSearchEngines = async (): Promise<SearchEngine[]> =>
   return data.data || []
 }
 
-/** 获取解析后的默认搜索引擎（公开接口）：
+/** 获取解析后的默认搜索引擎：
  *  - ignoreEnabled=false（回车）：自动优先第一个启用的、无启用则用所有第一个；特定引擎不论启用与否直接用选中的
  *  - ignoreEnabled=true（Ctrl+Enter）：不考虑是否有启用的，自动用所有第一个、特定用选中的 */
 export const fetchGetDefaultSearchEngine = async (ignoreEnabled = false): Promise<SearchEngine> => {
@@ -103,7 +104,7 @@ export const fetchBingWallpaperTitle = async (): Promise<string> => {
   }
 }
 
-/** 登录：remember 为 true 时后端签发 7 天有效的 token（自动登录），否则 1 天 */
+/** 登录：remember 为 true 时后端签发 7 天有效的 token（保持登录），否则 1 天 */
 export const login = async (
   name: string,
   password: string,
@@ -166,6 +167,12 @@ export const fetchUpdateToolsSort = async (updates: { id: number; sort: number }
   return data
 }
 
+/** 设置某张卡片是否在首页「默认」分类显示（普通用户写个人覆盖） */
+export const fetchUpdateHomeToolDefault = async (id: number, showInDefault: boolean): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>(`/admin/tool/${id}/default`, { showInDefault })
+  return data
+}
+
 /** 导出全部数据（工具、分类、搜索引擎、api token），图标只导出图标网址（工具的图片名与搜索引擎的图标不导出） */
 export const fetchExportAll = async (): Promise<BackupData> => {
   const { data } = await http.get<ApiResult<BackupData>>('/admin/exportAll')
@@ -221,6 +228,25 @@ export const fetchUpdateUser = async (payload: Record<string, unknown>): Promise
   return data
 }
 
+// 用户管理（仅管理员）
+export const fetchGetUsers = async (): Promise<User[]> => {
+  const { data } = await http.get<ApiResult<User[]>>('/admin/users')
+  return data.data || []
+}
+
+export const fetchCreateUser = async (payload: { name: string; role?: string }): Promise<User> => {
+  const { data } = await http.post<ApiResult<User>>('/admin/users', payload)
+  return data.data
+}
+
+export const fetchAdminUpdateUser = async (
+  id: number,
+  payload: { name?: string; password?: string; role?: string }
+): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>(`/admin/users/${id}`, payload)
+  return data
+}
+
 /**
  * 上传图片（背景图 / logo 等），返回图片的可访问地址
  * 后端限制单张图片不超过 5MB，支持的格式见 service/upload.go
@@ -233,7 +259,7 @@ export const fetchUploadImage = async (file: File): Promise<string> => {
 }
 
 // API Token
-export const fetchAddApiToken = async (payload: { name: string }): Promise<ApiResult> => {
+export const fetchAddApiToken = async (payload: { name: string; ownerId?: number }): Promise<ApiResult> => {
   const { data } = await http.post<ApiResult>('/admin/apiToken', payload)
   return data
 }

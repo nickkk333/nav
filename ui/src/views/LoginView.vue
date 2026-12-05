@@ -18,12 +18,11 @@
           />
         </el-form-item>
         <div class="login-options">
-          <el-checkbox v-model="form.remember">自动登录（7 天免登录）</el-checkbox>
+          <el-checkbox v-model="form.remember">保持登录（7 天免登录）</el-checkbox>
         </div>
         <el-button class="login-button" type="primary" size="large" :loading="loading" @click="handleSubmit">
           登录
         </el-button>
-        <el-button class="login-back" link @click="goHome">返回主页</el-button>
       </el-form>
     </el-card>
     <!-- <div class="github-link">
@@ -47,6 +46,7 @@ import { ElMessage } from 'element-plus'
 import { Lock, User } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import { login, resolveError } from '../api'
+import { setAuthToken } from '../utils/auth'
 
 const router = useRouter()
 const route = useRoute()
@@ -64,8 +64,10 @@ const rules: FormRules = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 
-const goHome = () => {
-  router.replace('/')
+/** 登录成功后的跳转地址：只接受站内路径，避免被 redirect 参数带到外部站点 */
+const resolveRedirect = () => {
+  const redirect = route.query.redirect
+  return typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/'
 }
 
 const handleSubmit = async () => {
@@ -80,10 +82,9 @@ const handleSubmit = async () => {
   try {
     const res = await login(form.name, form.password, form.remember)
     if (res.success && res.data?.token) {
-      localStorage.setItem('_token', res.data.token)
+      setAuthToken(res.data.token, form.remember)
       ElMessage.success('登录成功')
-      const redirect = (route.query.redirect as string) || '/admin'
-      router.replace(redirect)
+      router.replace(resolveRedirect())
     } else {
       ElMessage.error(res.errorMessage || res.message || '登录失败')
     }

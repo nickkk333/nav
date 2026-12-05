@@ -59,8 +59,9 @@ func IsMemoScriptName(name string) bool {
 	return false
 }
 
-// SaveMemoFile 保存便签上传的附件（图片或文档），返回保存后的文件名与原始文件名
-func SaveMemoFile(file *multipart.FileHeader) (MemoFileResult, error) {
+// SaveMemoFile 保存某个用户便签上传的附件（图片或文档），返回保存后的文件名与原始文件名
+// 文件名带 u<uid>_ 前缀，公开访问时据此定位到该用户自己的附件目录
+func SaveMemoFile(file *multipart.FileHeader, ownerKey int) (MemoFileResult, error) {
 	ext, err := validateMemoFile(file)
 	if err != nil {
 		return MemoFileResult{}, err
@@ -68,13 +69,14 @@ func SaveMemoFile(file *multipart.FileHeader) (MemoFileResult, error) {
 	original := memoFileDisplayName(file.Filename)
 	base := SafeImageFileName(strings.TrimSuffix(original, filepath.Ext(original)), "file")
 	// 文件名带时间戳与随机串：既避免重名覆盖，也让公开的附件地址无法被枚举
-	name := fmt.Sprintf("%s%d_%s_%s%s", memoFilePrefix, time.Now().UnixNano(), memoFileRandom(), base, ext)
-	dir := MemoFileDir()
+	fileName := fmt.Sprintf("%s%d_%s_%s%s", memoFilePrefix, time.Now().UnixNano(), memoFileRandom(), base, ext)
+	dir := MemoFileDirFor(ownerKey)
 	utils.PathExistsOrCreate(dir)
-	if err := copyUploadedFile(file, filepath.Join(dir, name)); err != nil {
+	if err := copyUploadedFile(file, filepath.Join(dir, fileName)); err != nil {
 		logger.LogError("保存便签附件失败: %s", err)
 		return MemoFileResult{}, fmt.Errorf("保存文件失败")
 	}
+	name := UserFilePrefix(ownerKey) + fileName
 	logger.LogInfo("便签附件上传成功: %s (%d 字节)", name, file.Size)
 	return MemoFileResult{
 		Name:     name,
@@ -96,12 +98,13 @@ func validateMemoFile(file *multipart.FileHeader) (string, error) {
 	return strings.ToLower(filepath.Ext(file.Filename)), nil
 }
 
-// GetMemoFilePath 校验并返回便签附件的磁盘路径
+// GetMemoFilePath 校验并返回便签附件的磁盘路径（按文件名里的用户前缀定位目录）
 func GetMemoFilePath(name string) (string, bool) {
 	if !isSafeMemoFileName(name) {
 		return "", false
 	}
-	path := filepath.Join(MemoFileDir(), name)
+	ownerKey, base := SplitUserFilePrefix(name)
+	path := filepath.Join(MemoFileDirFor(ownerKey), base)
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
 		return "", false
@@ -110,8 +113,9 @@ func GetMemoFilePath(name string) (string, bool) {
 }
 
 // MemoFileDownloadName 取附件下载时建议使用的文件名：
-// 磁盘名形如 memo_<时间戳>_<随机串>_<原始名>，这里去掉前两段还原成原始名
+// 磁盘名形如 [u<uid>_]memo_<时间戳>_<随机串>_<原始名>，这里去掉前缀与前两段还原成原始名
 func MemoFileDownloadName(name string) string {
+	_, name = SplitUserFilePrefix(name)
 	if !strings.HasPrefix(name, memoFilePrefix) {
 		return name
 	}
@@ -136,7 +140,8 @@ func isSafeMemoFileName(name string) bool {
 	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
 		return false
 	}
-	return strings.HasPrefix(name, memoFilePrefix)
+	_, base := SplitUserFilePrefix(name)
+	return strings.HasPrefix(base, memoFilePrefix)
 }
 
 // memoFileDisplayName 取出用于展示的原始文件名：去掉路径与控制字符，超长时截断

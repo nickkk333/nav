@@ -1,10 +1,13 @@
 package utils
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,9 +18,9 @@ import (
 )
 
 const (
-	// jwtSessionTTL 未勾选「自动登录」时的有效期（1 天）
+	// jwtSessionTTL 未勾选「保持登录」时的有效期（1 天）
 	jwtSessionTTL = 24 * time.Hour
-	// jwtRememberTTL 勾选「自动登录」时的有效期（7 天免登录）
+	// jwtRememberTTL 勾选「保持登录」时的有效期（7 天免登录）
 	jwtRememberTTL = 7 * 24 * time.Hour
 	// jwtSecretFileName 保存随机生成的签名密钥的文件名（放在数据目录里）：
 	// 之前每次启动都随机生成，重启后所有 token 立即失效，7 天免登录形同虚设
@@ -79,19 +82,54 @@ func SignJWT(user types.User, remember bool) (string, error) {
 	claims := jwt.MapClaims{
 		"name": user.Name,
 		"id":   user.Id,
+		"role": user.Role,
 		"exp":  time.Now().Add(ttl).Unix(),
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtSecret)
 }
 
-// SignJWTForAPI 为 API Token 签名一个 JWT
-func SignJWTForAPI(tokenName string, tokenId int) (string, error) {
+// apiTokenCodeClaim 用「用户唯一识别码 + Token id」生成绑定值（HMAC-SHA256）。
+// 只把派生值放进 JWT，不暴露唯一识别码本身；这样 API Token 与用户的唯一识别码绑定，
+// 用户修改密码不影响 Token，而识别码永久不变，Token 可以一直使用。
+func apiTokenCodeClaim(uniqueCode string, tokenId int) string {
+	mac := hmac.New(sha256.New, jwtSecret)
+	mac.Write([]byte(uniqueCode))
+	mac.Write([]byte{':'})
+	mac.Write([]byte(strconv.Itoa(tokenId)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// SignJWTForAPI 为 API Token 签名一个 JWT。uniqueCode 为该 Token 所属用户的唯一识别码
+//（admin 没有唯一识别码时传空字符串），会参与生成绑定值，Token 与该用户绑定。
+func SignJWTForAPI(tokenName string, tokenId int, uniqueCode string) (string, error) {
 	claims := jwt.MapClaims{
 		"name": tokenName,
 		"id":   tokenId,
+		"uc":   apiTokenCodeClaim(uniqueCode, tokenId),
 		"exp":  time.Now().Add(time.Hour * 24 * 365 * 100).Unix(),
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtSecret)
+}
+
+// ValidateAPITokenCode 校验 API Token 是否由该用户的唯一识别码生成。
+// 老版本签发的 admin Token 没有 uc 声明，uniqueCode 为空时直接放行（兼容）。
+func ValidateAPITokenCode(tokenString string, uniqueCode string, tokenId int) bool {
+	if uniqueCode == "" {
+		return true
+	}
+	token, err := ParseJWT(tokenString)
+	if err != nil || token == nil || !token.Valid {
+		return false
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		return false
+	}
+	got, ok := claims["uc"].(string)
+	if !ok {
+		return false
+	}
+	return hmac.Equal([]byte(got), []byte(apiTokenCodeClaim(uniqueCode, tokenId)))
 }
 
 // ParseJWT 解析并校验 JWT

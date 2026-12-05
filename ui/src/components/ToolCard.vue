@@ -219,11 +219,9 @@ const onClick = (event: MouseEvent) => {
   void openByPriority(preOpened)
 }
 
-/** 登录后右键卡片弹出「设置」菜单，未登录时保留浏览器默认菜单（可新标签页打开等） */
+/** 登录后右键卡片弹出「设置」菜单，未登录时保留浏览器默认菜单（可新标签页打开等）。
+ *  是否可管理由父组件判断：普通用户也能右键共享卡片设置「默认页显示」 */
 const onContextMenu = (event: MouseEvent) => {
-  if (!props.editable) {
-    return
-  }
   event.preventDefault()
   emit('contextmenu', props.tool, event)
 }

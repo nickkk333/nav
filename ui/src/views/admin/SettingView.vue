@@ -84,7 +84,7 @@
             />
           </el-tooltip>
         </el-form-item>
-        <el-form-item label="便签附件存储目录">
+        <el-form-item v-if="isAdmin" label="便签附件存储目录">
           <el-tooltip
             content="便签上传的图片/附件保存目录，必应每日壁纸会保存在该目录下的「每日壁纸」子目录。可填相对路径或绝对路径；留空使用默认目录（普通部署为 ./data/memo-files，飞牛原生安装为共享目录 Nav/memo-files）。修改后已有文件不会自动迁移"
             placement="top"
@@ -206,6 +206,8 @@ const defaultSettingForm = () => ({
 
 const adminStore = useAdminStore()
 const loading = computed(() => adminStore.loading)
+/** 便签附件目录只有管理员可以自定义；普通用户固定使用自己的 users/<uid>/memo-files */
+const isAdmin = computed(() => adminStore.isAdmin)
 
 const userFormRef = ref<FormInstance>()
 const settingFormRef = ref<FormInstance>()

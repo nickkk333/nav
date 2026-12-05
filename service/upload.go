@@ -26,8 +26,8 @@ const (
 	uploadExtTips = "png / jpg / jpeg / webp / gif / svg / ico"
 )
 
-// UploadDir 上传图片的存放目录（数据目录下的 images，Docker 部署时挂载 ./data 即可持久化）
-var UploadDir = filepath.Join(utils.DataDir(), "images")
+// UploadDir admin 上传图片的存放目录（兼容旧代码；多用户实际使用 UserImageDir(uid)）
+var UploadDir = UserImageDir(0)
 
 // allowedUploadExt 允许上传的图片后缀
 var allowedUploadExt = map[string]bool{
@@ -40,18 +40,20 @@ var allowedUploadExt = map[string]bool{
 	".ico":  true,
 }
 
-// SaveUploadedImage 保存上传的图片，返回可直接访问的 url
-func SaveUploadedImage(file *multipart.FileHeader) (string, error) {
+// SaveUploadedImage 保存某个用户上传的图片，返回可直接访问的 url
+func SaveUploadedImage(file *multipart.FileHeader, ownerKey int) (string, error) {
 	ext, err := validateUploadedImage(file)
 	if err != nil {
 		return "", err
 	}
-	utils.PathExistsOrCreate(UploadDir)
-	name := fmt.Sprintf("%s%d%s", uploadNamePrefix, time.Now().UnixNano(), ext)
-	if err := copyUploadedFile(file, filepath.Join(UploadDir, name)); err != nil {
+	dir := UserImageDir(ownerKey)
+	utils.PathExistsOrCreate(dir)
+	fileName := fmt.Sprintf("%s%d%s", uploadNamePrefix, time.Now().UnixNano(), ext)
+	if err := copyUploadedFile(file, filepath.Join(dir, fileName)); err != nil {
 		logger.LogError("保存上传图片失败: %s", err)
 		return "", fmt.Errorf("保存图片失败")
 	}
+	name := UserFilePrefix(ownerKey) + fileName
 	logger.LogInfo("图片上传成功: %s", name)
 	return UploadUrlPrefix + name, nil
 }
@@ -109,11 +111,12 @@ func copyUploadedFile(file *multipart.FileHeader, dst string) error {
 }
 
 // GetUploadedImagePath 校验并返回本地图片的磁盘路径（后台上传的图片、搜索引擎 logo、工具 logo 等）
+// 文件名带 u<uid>_ 前缀时去对应用户的目录里找，旧文件没有前缀时按 admin 目录处理
 func GetUploadedImagePath(name string) (string, bool) {
 	if !isSafeImageFileName(name) {
 		return "", false
 	}
-	path := filepath.Join(UploadDir, name)
+	path := LocalFilePathByName(name, "images")
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
 		return "", false
@@ -158,9 +161,14 @@ func isSafeImageFileName(name string) bool {
 }
 
 // UploadedImageName 从 url 中取出后台上传的图片文件名，非上传图片返回空字符串（用于清理上传图片）
+// 文件名可能带 u<uid>_ 前缀，判断时先去掉前缀
 func UploadedImageName(url string) string {
 	name := LocalImageName(url)
-	if name == "" || !strings.HasPrefix(name, uploadNamePrefix) {
+	if name == "" {
+		return ""
+	}
+	_, base := SplitUserFilePrefix(name)
+	if !strings.HasPrefix(base, uploadNamePrefix) {
 		return ""
 	}
 	return name
@@ -172,7 +180,7 @@ func RemoveUploadedImage(url string) {
 	if name == "" {
 		return
 	}
-	if err := os.Remove(filepath.Join(UploadDir, name)); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(LocalFilePathByName(name, "images")); err != nil && !os.IsNotExist(err) {
 		logger.LogError("删除上传图片失败: %s", err)
 	}
 }
@@ -188,40 +196,40 @@ func RemoveLocalImageByName(name string) {
 	if !isSafeImageFileName(name) {
 		return
 	}
-	if err := os.Remove(filepath.Join(UploadDir, name)); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(LocalFilePathByName(name, "images")); err != nil && !os.IsNotExist(err) {
 		logger.LogError("删除本地图片失败: %s", err)
 	}
 }
 
 // SaveSearchEngineLogo 把搜索引擎的 logo 外链下载保存到本地，文件名使用搜索引擎名称，返回可访问 url
 // 传入的 logo 不是外链（内置图标文件名或已保存到本地的地址）时不做处理，返回空字符串
-func SaveSearchEngineLogo(engineName string, logoUrl string) (string, error) {
-	name, err := saveRemoteImageLocal(SafeImageFileName(engineName, "engine"), logoUrl, false)
+func SaveSearchEngineLogo(engineName string, logoUrl string, ownerKey int) (string, error) {
+	name, err := saveRemoteImageLocal(SafeImageFileName(engineName, "engine"), logoUrl, false, ownerKey)
 	if err != nil || name == "" {
 		return "", err
 	}
 	return UploadUrlPrefix + name, nil
 }
 
-// SaveToolLogo 把工具 logo 的图片下载保存到本地（data/images），文件名使用工具名称去掉特殊字符后的结果，
-// 返回保存后的文件名（工具表的 logo_name 字段），图片后缀保持不变（网址里的后缀优先）
+// SaveToolLogo 把工具 logo 的图片下载保存到本地（该用户的 images 目录），文件名使用工具名称去掉特殊字符后的结果，
+// 返回保存后的文件名（工具表的 logo_name 字段，带 u<uid>_ 前缀），图片后缀保持不变（网址里的后缀优先）
 // 传入的 logo 不是外链（已保存到本地的地址）时不做处理，返回空字符串
-func SaveToolLogo(toolName string, logoUrl string) (string, error) {
-	return saveRemoteImageLocal(SafeImageFileName(toolName, "tool"), logoUrl, true)
+func SaveToolLogo(toolName string, logoUrl string, ownerKey int) (string, error) {
+	return saveRemoteImageLocal(SafeImageFileName(toolName, "tool"), logoUrl, true, ownerKey)
 }
 
 // SaveToolLogoFromImageUrl 把 logo 网址当图片下载保存到本地（data/images），
 // 返回保存后的文件名（工具表的 logo_name 字段）；只在网址确实是图片地址时保存：
 // 网址后缀是允许的图片格式，或下载到的内容 Content-Type 是图片（很多图标接口的地址不带后缀）。
 // 不是图片地址（例如普通网页）时不做处理，返回空字符串与 nil，由调用方按原有规则处理
-func SaveToolLogoFromImageUrl(toolName string, logoUrl string) (string, error) {
+func SaveToolLogoFromImageUrl(toolName string, logoUrl string, ownerKey int) (string, error) {
 	logoUrl = strings.TrimSpace(logoUrl)
 	if !isRemoteImageUrl(logoUrl) {
 		return "", nil
 	}
 	// 网址后缀就是图片格式时直接下载保存（后缀保持不变）
 	if isImageFileUrl(logoUrl) {
-		return SaveToolLogo(toolName, logoUrl)
+		return SaveToolLogo(toolName, logoUrl, ownerKey)
 	}
 	// 后缀判断不出来时先下载，再看响应内容是不是图片
 	data, ext, contentType, err := utils.DownloadImageWithType(logoUrl)
@@ -231,12 +239,12 @@ func SaveToolLogoFromImageUrl(toolName string, logoUrl string) (string, error) {
 	if !utils.IsImageContentType(contentType) {
 		return "", nil
 	}
-	return writeLocalImage(SafeImageFileName(toolName, "tool"), data, ext)
+	return writeLocalImage(SafeImageFileName(toolName, "tool"), data, ext, ownerKey)
 }
 
 // SaveToolLogoFromUpload 把后台上传的图片保存成工具的图标，返回保存后的文件名（工具表的 logo_name 字段）
-// 文件名与按网址下载的图标保持一致（工具名称去掉特殊字符 + 图片后缀），保存在 data 目录（data/images）
-func SaveToolLogoFromUpload(toolName string, file *multipart.FileHeader) (string, error) {
+// 文件名与按网址下载的图标保持一致（u<uid>_ + 工具名称去掉特殊字符 + 图片后缀），保存在该用户的 images 目录
+func SaveToolLogoFromUpload(toolName string, file *multipart.FileHeader, ownerKey int) (string, error) {
 	ext, err := validateUploadedImage(file)
 	if err != nil {
 		return "", err
@@ -246,7 +254,7 @@ func SaveToolLogoFromUpload(toolName string, file *multipart.FileHeader) (string
 		logger.LogError("读取上传的图标失败: %s", err)
 		return "", fmt.Errorf("读取图片失败")
 	}
-	return writeLocalImage(SafeImageFileName(toolName, "tool"), data, ext)
+	return writeLocalImage(SafeImageFileName(toolName, "tool"), data, ext, ownerKey)
 }
 
 // readUploadedFile 读出上传文件的内容（图片有 5MB 上限，直接读进内存）
@@ -270,7 +278,7 @@ func isImageFileUrl(imgUrl string) bool {
 
 // saveRemoteImageLocal 把外链图片下载保存到本地（data/images），返回保存后的文件名
 // keepUrlExt 为 true 时优先使用网址里的图片后缀（图片后缀不变），否则按下载到的图片格式决定后缀
-func saveRemoteImageLocal(baseName string, imgUrl string, keepUrlExt bool) (string, error) {
+func saveRemoteImageLocal(baseName string, imgUrl string, keepUrlExt bool, ownerKey int) (string, error) {
 	imgUrl = strings.TrimSpace(imgUrl)
 	if imgUrl == "" {
 		return "", fmt.Errorf("logo 地址不能为空")
@@ -286,24 +294,25 @@ func saveRemoteImageLocal(baseName string, imgUrl string, keepUrlExt bool) (stri
 	if keepUrlExt {
 		ext = urlImageExt(imgUrl, ext)
 	}
-	return writeLocalImage(baseName, data, ext)
+	return writeLocalImage(baseName, data, ext, ownerKey)
 }
 
-// writeLocalImage 把图片内容写入 data（data/images），返回保存后的文件名
-func writeLocalImage(baseName string, data []byte, ext string) (string, error) {
+// writeLocalImage 把图片内容写入该用户的 images 目录，返回带用户前缀的保存文件名
+func writeLocalImage(baseName string, data []byte, ext string, ownerKey int) (string, error) {
 	if int64(len(data)) > MaxUploadSize {
 		return "", fmt.Errorf("图片大小不能超过 %d MB", MaxUploadSize>>20)
 	}
-	utils.PathExistsOrCreate(UploadDir)
-	name := baseName + ext
-	if err := os.WriteFile(filepath.Join(UploadDir, name), data, 0o644); err != nil {
+	dir := UserImageDir(ownerKey)
+	utils.PathExistsOrCreate(dir)
+	fileName := baseName + ext
+	if err := os.WriteFile(filepath.Join(dir, fileName), data, 0o644); err != nil {
 		logger.LogError("保存 logo 失败: %s", err)
 		return "", fmt.Errorf("保存 logo 失败")
 	}
+	name := UserFilePrefix(ownerKey) + fileName
 	logger.LogInfo("logo 已保存到本地: %s", name)
 	return name, nil
 }
-
 
 // urlImageExt 取网址里的图片后缀（保证「图片后缀不变」），网址里没有合法后缀时用下载内容判断出的后缀
 func urlImageExt(imgUrl string, fallback string) string {

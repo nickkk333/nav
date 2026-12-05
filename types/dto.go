@@ -10,14 +10,34 @@ type UpdateUserDto struct {
 	Password string `json:"password"`
 }
 
+// CreateUserDto 管理员创建用户：用户名由管理员填写，唯一识别码由服务端生成
+type CreateUserDto struct {
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+// AdminUpdateUserDto 管理员修改用户：密码留空表示不修改，唯一识别码不会被改动
+type AdminUpdateUserDto struct {
+	Name     string `json:"name"`
+	Password string `json:"password"`
+	Role     string `json:"role"`
+}
+
+// UpdateHomeToolDefaultDto 普通用户对共享卡片设置「是否在默认页显示」的个人覆盖
+type UpdateHomeToolDefaultDto struct {
+	ShowInDefault bool `json:"showInDefault"`
+}
+
 type LoginDto struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
-	// Remember 勾选「自动登录」时为 true，token 有效期 7 天；否则 1 天
+	// Remember 勾选「保持登录」时为 true，token 有效期 7 天；否则 1 天
 	Remember bool `json:"remember"`
 }
 type AddTokenDto struct {
 	Name string `json:"name"`
+	// OwnerId 管理员可以指定 Token 代表的用户（0 = admin）；普通用户只能给自己创建
+	OwnerId int `json:"ownerId"`
 }
 
 type UpdateCatelogDto struct {
@@ -48,6 +68,8 @@ type UpdateToolDto struct {
 	Desc     string `json:"desc"`
 	Sort     int    `json:"sort"`
 	Hide     bool   `json:"hide"`
+	// ShowInDefault 是否在首页「默认」分类显示；nil 表示未提交，保持原值
+	ShowInDefault *bool `json:"showInDefault"`
 }
 type AddToolDto struct {
 	Name string `json:"name"`
@@ -64,6 +86,8 @@ type AddToolDto struct {
 	// 落位后由后端把所有工具的排序值统一重排成从 1 开始依次递增
 	Sort int  `json:"sort"`
 	Hide bool `json:"hide"`
+	// ShowInDefault 是否在首页「默认」分类显示；nil 表示未提交，默认显示
+	ShowInDefault *bool `json:"showInDefault"`
 }
 
 // SaveSearchEngineLogoDto 把搜索引擎 logo 下载保存到本地

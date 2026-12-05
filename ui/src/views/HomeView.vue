@@ -78,6 +78,14 @@
           <el-icon><Setting /></el-icon>
           <span>设置</span>
         </button>
+        <button
+          v-if="cardMenu.tool"
+          type="button"
+          class="card-context-menu-item"
+          @click="toggleCardDefault"
+        >
+          <span>{{ cardMenu.tool.showInDefault ? '从默认页隐藏' : '显示在默认页' }}</span>
+        </button>
       </div>
     </Teleport>
   </div>
@@ -96,7 +104,7 @@ import ProductivityDock from '../components/productivity/ProductivityDock.vue'
 import { isTypingContext } from '../utils/keyboard'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Setting } from '@element-plus/icons-vue'
-import { fetchBingWallpaperTitle, fetchDeleteTool, fetchUpdateToolsSort, showApiError } from '../api'
+import { fetchBingWallpaperTitle, fetchDeleteTool, fetchUpdateHomeToolDefault, fetchUpdateToolsSort, showApiError } from '../api'
 import { useCardSortable } from '../composables/useCardSortable'
 import { useSiteStore } from '../stores/site'
 import { displayCatelog, isLogin } from '../utils/check'
@@ -354,8 +362,10 @@ const localToolResults = computed<Tool[]>(() => {
     // 搜索时在所有工具中查找；未搜索时按当前分类过滤：
     // 「默认」分类（或分类导航隐藏）展示全部卡片，其他分类只展示该分类下的卡片
     if (!searching) {
+      // 「默认」分类（或分类导航隐藏）只展示 showInDefault 的卡片，
+      // 其他分类展示该分类下的全部卡片（个人是否隐藏只影响默认页）
       if (!showCatelogNav.value || currTag.value === DEFAULT_TAG) {
-        return true
+        return item.showInDefault !== false
       }
       return item.catelog === currTag.value
     }
@@ -460,8 +470,22 @@ const cardGroups = computed<CardGroup[]>(() => {
 /** 首页全部工具（服务端已按排序值升序返回） */
 const tools = computed<Tool[]>(() => site.data.tools ?? [])
 
-/** 真实工具 id 集合：搜索引擎虚拟卡片、内置跳转卡片不参与设置与删除 */
-const manageableIds = computed(() => new Set(tools.value.map((tool) => tool.id)))
+/** 当前登录用户是否管理员：admin 可以删除/管理全部卡片，普通用户只能管理自己的 */
+const isAdmin = computed(() => Boolean(site.data.user?.isAdmin))
+const currentUserId = computed(() => Number(site.data.user?.id ?? 0))
+
+/** 可管理（删除/上传图标）的真实工具 id：admin 全部，普通用户仅自己的 */
+const manageableIds = computed(
+  () =>
+    new Set(
+      tools.value
+        .filter((tool) => isAdmin.value || tool.ownerId === currentUserId.value)
+        .map((tool) => tool.id)
+    )
+)
+
+/** 首页可见的真实工具 id（搜索引擎虚拟卡片不算）：右键菜单与「默认页显示」对所有可见卡片开放 */
+const visibleToolIds = computed(() => new Set(tools.value.map((tool) => tool.id)))
 
 /** 各分组容器：分组 key -> DOM 元素，拖拽只在分组内部进行 */
 const groupEls = new Map<string, HTMLElement>()
@@ -533,8 +557,8 @@ useCardSortable({
   onEnd: persistSort,
 })
 
-/** 卡片右键菜单：位置 + 显示状态 */
-const cardMenu = ref({ visible: false, x: 0, y: 0 })
+/** 卡片右键菜单：位置 + 显示状态 + 当前操作的卡片 */
+const cardMenu = ref<{ visible: boolean; x: number; y: number; tool?: Tool }>({ visible: false, x: 0, y: 0 })
 
 const closeCardMenu = () => {
   cardMenu.value.visible = false
@@ -555,7 +579,7 @@ const exitEditMode = () => {
 
 /** 右键卡片弹出「设置」按钮；未登录或虚拟卡片保留浏览器默认菜单 */
 const handleCardContextMenu = (tool: Tool, event: MouseEvent) => {
-  if (!canEdit.value || !manageableIds.value.has(tool.id)) {
+  if (!canEdit.value || !visibleToolIds.value.has(tool.id)) {
     return
   }
   // 双保险：确保弹出的是自定义「设置」菜单，而不是浏览器原生菜单
@@ -563,8 +587,27 @@ const handleCardContextMenu = (tool: Tool, event: MouseEvent) => {
   // 菜单约 120x44，贴近窗口边缘时向内收，避免被裁掉
   cardMenu.value = {
     visible: true,
+    tool,
     x: Math.min(event.clientX, window.innerWidth - 128),
     y: Math.min(event.clientY, window.innerHeight - 52),
+  }
+}
+
+/** 切换「是否在默认页显示」：普通用户写个人覆盖，admin 改共享默认值 */
+const toggleCardDefault = async () => {
+  const tool = cardMenu.value.tool
+  if (!tool) {
+    return
+  }
+  const showInDefault = !tool.showInDefault
+  try {
+    await fetchUpdateHomeToolDefault(tool.id, showInDefault)
+    site.setTools(tools.value.map((item) => (item.id === tool.id ? { ...item, showInDefault } : item)))
+    ElMessage.success(showInDefault ? '已显示在默认页' : '已从默认页隐藏')
+  } catch (error) {
+    showApiError(error, '设置失败')
+  } finally {
+    closeCardMenu()
   }
 }
 

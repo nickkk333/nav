@@ -76,6 +76,10 @@ func main() {
 
 	database.InitDB()
 
+	// 多用户：把旧版本放在数据目录根下的图片、便签附件、备份文件迁移到 users/0 下，
+	// 并为每个用户准备独立目录（升级后旧数据仍可访问）
+	service.MigrateLegacyUserFiles()
+
 	// 图片出库：把老库里 nav_img 表的 base64 图片搬到 data/imgcache 文件，全部搬完后删表并回收空间。
 	// 异步执行：图片多时搬迁要一点时间，不阻塞、不影响服务启动；读取侧对未搬完的老表有兜底
 	go service.MigrateImgCacheToFiles()
@@ -105,8 +109,6 @@ func main() {
 
 	api := router.Group("/api")
 	{
-		// 获取数据的路由
-		api.GET("/", handler.GetAllHandler)
 		// 构建版本号（关于页显示）：由 -ldflags 注入，未注入时为 dev
 		api.GET("/version", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
@@ -126,19 +128,22 @@ func main() {
 		// 后台上传的图片（背景图 / logo 等）
 		api.GET("/uploadedImage/:name", handler.GetUploadedImageHandler)
 
-		// 获取启用的搜索引擎（公开接口）
-		api.GET("/searchEngines", handler.GetEnabledSearchEnginesHandler)
-		// 解析后的默认搜索引擎（公开接口，供前台回车/Ctrl+Enter 使用，即使被禁用也返回设置的默认）
-		api.GET("/searchEngines/default", handler.GetDefaultSearchEngineHandler)
-
 		// 便签附件下载：附件是用 <img>/<a> 直接引用的，浏览器不会带上 Authorization 头，
 		// 所以按公开只读提供；文件名带时间戳与随机串不可枚举（与 /api/uploadedImage/:name 一致）
 		api.GET("/memoFile/:name", handler.GetMemoFileHandler)
 
-		// 便签是私人数据：查看与编辑都需要登录
+		// 以下接口（含主页数据）都需要登录：主页与后台一样不再公开访问
 		private := api.Group("")
 		private.Use(middleware.JWTMiddleware())
 		{
+			// 获取首页数据的路由
+			private.GET("/", handler.GetAllHandler)
+
+			// 获取启用的搜索引擎（登录后前台搜索用）
+			private.GET("/searchEngines", handler.GetEnabledSearchEnginesHandler)
+			// 解析后的默认搜索引擎（供前台回车/Ctrl+Enter 使用，即使被禁用也返回设置的默认）
+			private.GET("/searchEngines/default", handler.GetDefaultSearchEngineHandler)
+
 			// 便签（单文档整体覆盖 + 历史版本）
 			private.GET("/memo", handler.GetMemoHandler)
 			private.PUT("/memo", handler.SaveMemoHandler)
@@ -165,6 +170,11 @@ func main() {
 			admin.POST("/importAll", handler.ImportAllHandler)
 
 			admin.PUT("/user", handler.UpdateUserHandler)
+			// 用户管理：仅管理员可访问
+			admin.GET("/users", middleware.RequireAdmin(), handler.GetUsersHandler)
+			admin.POST("/users", middleware.RequireAdmin(), handler.CreateUserHandler)
+			admin.PUT("/users/:id", middleware.RequireAdmin(), handler.AdminUpdateUserHandler)
+
 			admin.PUT("/setting", handler.UpdateSettingHandler)
 			admin.PUT("/siteConfig", handler.UpdateSiteConfigHandler)
 			// 后台表格隐藏列配置（多设备端同步）
@@ -179,6 +189,8 @@ func main() {
 			// 给工具上传本地图标（表单字段名为 file）：图片按工具名称命名保存到 data 目录（data/images）
 			admin.POST("/tool/:id/logo", handler.UploadToolLogoHandler)
 			admin.PUT("/tools/sort", handler.UpdateToolsSortHandler)
+			// 首页「默认」分类显示开关（普通用户写个人覆盖）
+			admin.PUT("/tool/:id/default", handler.UpdateHomeToolDefaultHandler)
 
 			admin.POST("/catelog", handler.AddCatelogHandler)
 			admin.DELETE("/catelog/:id", handler.DeleteCatelogHandler)

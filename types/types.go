@@ -45,12 +45,42 @@ type Token struct {
 	Name     string `json:"name"`
 	Value    string `json:"value"`
 	Disabled int    `json:"disabled"`
+	// OwnerId Token 所属用户：admin 生成给新用户后，用该 Token 调用接口即以该用户身份操作
+	OwnerId int `json:"ownerId"`
+	// OwnerName 所属用户名（后台展示用）
+	OwnerName string `json:"ownerName,omitempty"`
+}
+
+// Actor 当前请求的操作者：由登录态或 API Token 解析得到
+type Actor struct {
+	UserID  int
+	Name    string
+	IsAdmin bool
+}
+
+// ToolOwnerID 新建数据时的归属：admin 新建的是全站共享数据（0），普通用户新建的是私有数据
+func (a Actor) ToolOwnerID() int {
+	if a.IsAdmin {
+		return 0
+	}
+	return a.UserID
+}
+
+// CanManage 是否可管理某条数据：admin 可以管理全部；普通用户只能管理自己的
+func (a Actor) CanManage(ownerID int) bool {
+	return a.IsAdmin || ownerID == a.UserID
 }
 
 type User struct {
 	Id       int    `json:"id"`
 	Name     string `json:"name"`
-	Password string `json:"password"`
+	Password string `json:"password,omitempty"`
+	// Role 角色：admin / user
+	Role string `json:"role"`
+	// UniqueCode 管理员创建用户时生成的唯一识别码：作为初始密码，用户改密码后仍然不变，
+	// 生成 API Token 时也会带上它（仅管理员可见）
+	UniqueCode string `json:"uniqueCode,omitempty"`
+	CreatedAt  int64  `json:"createdAt,omitempty"`
 }
 type Img struct {
 	Id    int    `json:"id"`
@@ -67,19 +97,32 @@ type Tool struct {
 	InternalUrl string `json:"internalUrl"`
 	// Logo 图标网址：保存可以下载到图片的 url 地址（抓取到的网站图标地址等）
 	Logo string `json:"logo"`
-	// LogoName 图标图片名：图片下载保存到 data 目录（data/images）后的文件名，前台优先用它读本地图片
+	// LogoName 图标图片名：图片下载保存到 data 目录后的文件名，前台优先用它读本地图片
 	LogoName string `json:"logoName"`
 	Catelog  string `json:"catelog"`
 	Desc     string `json:"desc"`
 	Sort     int    `json:"sort"`
-	Hide     bool   `json:"hide"`
+	// Hide 隐藏：只有 admin 可设置，用于控制共享数据是否对新用户可见
+	Hide bool `json:"hide"`
+	// OwnerId 归属：0 表示 admin 共享数据，大于 0 表示该用户的私有数据
+	OwnerId int `json:"ownerId"`
+	// OwnerName 归属用户名（后台展示用）
+	OwnerName string `json:"ownerName,omitempty"`
+	// ShowInDefault 是否在首页「默认」分类中显示：admin 可设置共享工具的默认值，
+	// 普通用户可对自己的可见卡片做个性化覆盖（见 nav_user_tool）
+	ShowInDefault bool `json:"showInDefault"`
 }
 
 type Catelog struct {
 	Id   int    `json:"id"`
 	Name string `json:"name"`
 	Sort int    `json:"sort"`
-	Hide bool   `json:"hide"`
+	// Hide 隐藏：只有 admin 可设置，用于控制共享分类是否对新用户可见
+	Hide bool `json:"hide"`
+	// OwnerId 归属：0 表示 admin 共享数据，大于 0 表示该用户的私有数据
+	OwnerId int `json:"ownerId"`
+	// OwnerName 归属用户名（后台展示用）
+	OwnerName string `json:"ownerName,omitempty"`
 }
 
 // 搜索引擎模型
@@ -91,6 +134,11 @@ type SearchEngine struct {
 	Logo       string `json:"logo"`
 	Sort       int    `json:"sort"`
 	Enabled    bool   `json:"enabled"`
+	// OwnerId 归属：0 表示 admin 共享数据，大于 0 表示该用户的私有数据
+	OwnerId   int    `json:"ownerId"`
+	OwnerName string `json:"ownerName,omitempty"`
+	// Shared admin 的搜索引擎是否对所有用户可见（普通用户自己的引擎此字段无意义）
+	Shared bool `json:"shared"`
 }
 
 // 便签：单文档模式（id 固定为 1），多端通过后端同步，历史版本保留最近 N 条

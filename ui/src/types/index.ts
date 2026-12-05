@@ -15,14 +15,26 @@ export interface Tool {
   catelog: string
   desc: string
   sort: number
+  /** 隐藏：只有 admin 能设置，用于控制共享数据是否对新用户可见 */
   hide: boolean
+  /** 归属：0 表示 admin 共享数据，大于 0 表示该用户的私有数据 */
+  ownerId: number
+  /** 归属用户名（后台展示用） */
+  ownerName?: string
+  /** 是否在首页「默认」分类中显示：管理员设置共享默认值，普通用户可做个人覆盖 */
+  showInDefault: boolean
 }
 
 export interface Catelog {
   id: number
   name: string
   sort: number
+  /** 隐藏：只有 admin 能设置，用于控制共享分类是否对新用户可见 */
   hide: boolean
+  /** 归属：0 表示 admin 共享数据，大于 0 表示该用户的私有数据 */
+  ownerId: number
+  /** 归属用户名（后台展示用） */
+  ownerName?: string
 }
 
 // 抓取网址得到的信息（后台添加工具时自动填充用）
@@ -82,6 +94,10 @@ export interface Token {
   name: string
   value: string
   disabled: number
+  /** Token 所属用户：0 = admin */
+  ownerId: number
+  /** 所属用户名（后台展示用） */
+  ownerName?: string
 }
 
 export interface SearchEngine {
@@ -92,12 +108,22 @@ export interface SearchEngine {
   logo: string
   sort: number
   enabled: boolean
+  /** 归属：0 表示 admin 共享数据，大于 0 表示该用户的私有数据 */
+  ownerId: number
+  ownerName?: string
+  /** admin 的搜索引擎是否对所有用户可见（普通用户自己的引擎此字段无意义） */
+  shared: boolean
 }
 
 export interface User {
   id: number
   name: string
   password?: string
+  /** 角色：admin / user */
+  role?: string
+  /** 唯一识别码：创建用户时生成，作为初始密码，改密码后仍不变（仅管理员可见） */
+  uniqueCode?: string
+  createdAt?: number
 }
 
 // 便签：单文档模式（多端通过后端同步）
@@ -165,6 +191,8 @@ export interface HomeData {
   catelogs: string[]
   setting: Setting
   siteConfig: SiteConfig
+  /** 当前登录用户（用于判断哪些卡片可以删除/管理） */
+  user?: { id: number; name?: string; isAdmin?: boolean }
 }
 
 // 管理后台数据
@@ -173,6 +201,9 @@ export interface AdminData {
   catelogs: Catelog[]
   setting: Setting
   siteConfig: SiteConfig
-  user: User
+  user: User & { isAdmin?: boolean }
   tokens: Token[]
+  isAdmin?: boolean
+  /** 管理员可见的用户列表 */
+  users?: User[]
 }

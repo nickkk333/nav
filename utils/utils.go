@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"fmt"
@@ -155,7 +156,6 @@ func IsImageContentType(contentType string) bool {
 	return strings.HasPrefix(ct, "image/")
 }
 
-
 // imageExt 根据 Content-Type 或 url 后缀推断图片扩展名，无法判断时按 png 处理
 func imageExt(contentType string, imgUrl string) string {
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
@@ -251,6 +251,23 @@ func GenerateId() int {
 	// 生成一个随机 id
 	id := int(time.Now().Unix())
 	return id
+}
+
+// uniqueCodeAlphabet 唯一识别码字符集：去掉容易混淆的 0/O、1/I/L
+const uniqueCodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+// GenerateUniqueCode 生成管理员创建用户时使用的唯一识别码（同时作为初始密码）。
+// 使用加密安全随机数，长度 10，字符集去掉了容易看错的字符，方便管理员转述给用户。
+func GenerateUniqueCode() (string, error) {
+	buf := make([]byte, 10)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	out := make([]byte, len(buf))
+	for i, b := range buf {
+		out[i] = uniqueCodeAlphabet[int(b)%len(uniqueCodeAlphabet)]
+	}
+	return string(out), nil
 }
 
 // bcryptCost 密码哈希强度：10 是安全与性能的常用平衡点（单次约 60~100ms）

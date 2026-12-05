@@ -18,7 +18,7 @@ import (
 func GetMemoHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data":    service.GetMemo(),
+		"data":    service.GetMemoForUser(actorOwnerKey(c)),
 	})
 }
 
@@ -36,7 +36,7 @@ func SaveMemoHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "便签已保存",
-		"data":    service.SaveMemo(data.Content, data.Mode),
+		"data":    service.SaveMemoForUser(actorOwnerKey(c), data.Content, data.Mode),
 	})
 }
 
@@ -44,7 +44,7 @@ func SaveMemoHandler(c *gin.Context) {
 func GetMemoVersionsHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"data":    service.GetMemoVersions(),
+		"data":    service.GetMemoVersionsForUser(actorOwnerKey(c)),
 	})
 }
 
@@ -58,7 +58,7 @@ func RestoreMemoVersionHandler(c *gin.Context) {
 		})
 		return
 	}
-	memo, ok := service.RestoreMemoVersion(id)
+	memo, ok := service.RestoreMemoVersionForUser(id, actorOwnerKey(c))
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{
 			"success":      false,
@@ -83,7 +83,7 @@ func DeleteMemoVersionHandler(c *gin.Context) {
 		})
 		return
 	}
-	service.DeleteMemoVersion(id)
+	service.DeleteMemoVersionForUser(id, actorOwnerKey(c))
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "版本已删除",
@@ -104,7 +104,7 @@ func UploadMemoFileHandler(c *gin.Context) {
 		})
 		return
 	}
-	result, err := service.SaveMemoFile(fileHeader)
+	result, err := service.SaveMemoFile(fileHeader, actorOwnerKey(c))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":      false,

@@ -38,7 +38,7 @@
           <el-tooltip content="导出全部数据（工具、分类、搜索引擎、API Token），图标只导出图标网址（工具的图片名与搜索引擎的图标不导出），导入后按网址重新获取" placement="top">
             <el-button :icon="Download" @click="handleExport">导出</el-button>
           </el-tooltip>
-          <TableColumnSettings table-key="tools" :columns="toolColumns" />
+          <TableColumnSettings table-key="tools" :columns="visibleToolColumns" />
         </div>
       </div>
     </template>
@@ -177,7 +177,31 @@
           </el-upload>
         </template>
       </el-table-column>
-      <el-table-column v-if="isCol('hide')" width="76" align="center">
+      <el-table-column v-if="isAdmin" label="归属" width="100">
+        <template #default="{ row }">
+          <span class="readonly-cell">{{ row.ownerName || (row.ownerId === 0 ? 'admin' : row.ownerId) }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="默认页" width="90" align="center">
+        <template #header>
+          <span class="column-with-tip">
+            默认页
+            <el-tooltip content="关闭后这张卡片只在所属分类里显示，不出现在首页「默认」分类" placement="top">
+              <el-icon><QuestionFilled /></el-icon>
+            </el-tooltip>
+          </span>
+        </template>
+        <template #default="{ row }">
+          <el-switch
+            v-model="row.showInDefault"
+            inline-prompt
+            active-text="显"
+            inactive-text="隐"
+            @change="handleShowInDefault(row)"
+          />
+        </template>
+      </el-table-column>
+      <el-table-column v-if="isAdmin && isCol('hide')" width="76" align="center">
         <template #header>
           <span class="column-with-tip">
             隐藏
@@ -197,11 +221,12 @@
             <el-button link type="primary" @click="saveRow(row)">保存</el-button>
             <el-button link type="info" @click="revertRow(row)">撤销</el-button>
           </template>
-          <el-popconfirm :title="`确定要删除 ${row.name} 吗？`" @confirm="handleDelete(row.id)">
+          <el-popconfirm v-if="canManage(row)" :title="`确定要删除 ${row.name} 吗？`" @confirm="handleDelete(row.id)">
             <template #reference>
               <el-button link type="danger">删除</el-button>
             </template>
           </el-popconfirm>
+          <span v-else class="cell-status">共享</span>
         </template>
       </el-table-column>
     </el-table>
@@ -275,8 +300,8 @@
           <el-input-number v-model="addForm.sort" :min="-1" :step="1" controls-position="right" />
         </el-tooltip>
       </el-form-item>
-      <el-form-item label="隐藏">
-        <el-tooltip content="开启后主页不再展示该工具（登录与否都一样），后台管理仍可见" placement="top">
+      <el-form-item v-if="isAdmin" label="隐藏">
+        <el-tooltip content="开启后普通用户看不到这张共享卡片；仅管理员可设置" placement="top">
           <el-switch v-model="addForm.hide" inline-prompt active-text="开" inactive-text="关" />
         </el-tooltip>
       </el-form-item>
@@ -300,6 +325,7 @@ import {
   fetchExportAll,
   fetchGetUrlInfo,
   fetchImportAll,
+  fetchUpdateHomeToolDefault,
   fetchUpdateTool,
   fetchUpdateToolsSort,
   fetchUploadToolLogo,
@@ -359,6 +385,10 @@ const toolColumns: TableColumnOption[] = [
   { key: 'logoName', label: 'logo 图片名' },
   { key: 'hide', label: '隐藏' },
 ]
+/** 「隐藏」只对管理员有意义：普通用户的列设置里不出现这一项 */
+const visibleToolColumns = computed<TableColumnOption[]>(() =>
+  isAdmin.value ? toolColumns : toolColumns.filter((column) => column.key !== 'hide')
+)
 const cols = useTableColumnsStore()
 /** 绑定工具表的列可见性判断：v-if="isCol('name')" */
 const isCol = (key: string) => cols.isVisible('tools', key)
@@ -366,6 +396,10 @@ const isCol = (key: string) => cols.isVisible('tools', key)
 const adminStore = useAdminStore()
 const store = computed(() => adminStore.store)
 const loading = computed(() => adminStore.loading)
+const isAdmin = computed(() => adminStore.isAdmin)
+const currentUserId = computed(() => Number(store.value.user?.id ?? 0))
+/** 能否删除/管理这张卡片：admin 全部可管，普通用户只能管自己的 */
+const canManage = (row: Tool) => isAdmin.value || row.ownerId === currentUserId.value
 const allTools = computed<Tool[]>(() => store.value.tools ?? [])
 const catelogOptions = computed(() =>
   (store.value.catelogs ?? []).map((item) => ({ label: item.name, value: item.name }))
@@ -535,6 +569,9 @@ const pickRow = (row: Tool): Tool => ({
   desc: row.desc,
   sort: row.sort,
   hide: row.hide,
+  ownerId: row.ownerId,
+  ownerName: row.ownerName,
+  showInDefault: row.showInDefault,
 })
 
 /** 数据（重新）加载后重建快照 */
@@ -632,6 +669,17 @@ const saveRow = async (row: Tool) => {
     showApiWarning(error, '更新失败')
   } finally {
     savingMap[row.id] = false
+  }
+}
+
+/** 切换卡片是否在首页「默认」分类显示（普通用户写个人覆盖） */
+const handleShowInDefault = async (row: Tool) => {
+  try {
+    await fetchUpdateHomeToolDefault(row.id, row.showInDefault)
+    ElMessage({ message: '已保存', type: 'success', grouping: true, duration: 1200 })
+  } catch (error) {
+    row.showInDefault = !row.showInDefault
+    showApiWarning(error, '设置失败')
   }
 }
 

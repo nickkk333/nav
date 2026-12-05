@@ -10,7 +10,6 @@ import (
 	"github.com/nickkk333/nav/database"
 	"github.com/nickkk333/nav/logger"
 	"github.com/nickkk333/nav/types"
-	"github.com/nickkk333/nav/utils"
 )
 
 // 首页显示配置的默认值（与前端 utils/theme.ts 保持一致）
@@ -26,10 +25,11 @@ const (
 const bingWallpaperSubDir = "每日壁纸"
 
 // 默认存储目录跟随用户文件目录（NAV_FILES_DIR，默认与数据目录一致）：
-// 便签附件默认 <文件目录>/memo-files，必应壁纸固定为 <便签附件目录>/每日壁纸
+// 多用户下每个用户默认使用 users/<uid>/memo-files，admin（uid 0）为 users/0/memo-files；
+// 必应壁纸固定为 admin 便签附件目录下的「每日壁纸」子目录（壁纸是共享资源）
 var (
-	// DefaultMemoFileDir 便签附件的默认存储目录
-	DefaultMemoFileDir = filepath.Join(utils.FilesDir(), "memo-files")
+	// DefaultMemoFileDir 便签附件的默认存储目录（admin）
+	DefaultMemoFileDir = UserMemoFileDir(0)
 	// DefaultBingWallpaperDir 必应每日壁纸的默认存储目录
 	DefaultBingWallpaperDir = filepath.Join(DefaultMemoFileDir, bingWallpaperSubDir)
 )
@@ -57,19 +57,30 @@ func defaultSetting() types.Setting {
 	}
 }
 
-// GetSetting 获取网站设置
+// GetSetting 获取 admin（uid 0）的网站设置，供启动任务、manifest 等全局场景使用
 func GetSetting() types.Setting {
+	return GetSettingForUser(0)
+}
+
+// GetSettingForUser 获取某个用户的网站设置。普通用户还没有独立设置时先复制 admin 的默认值。
+func GetSettingForUser(userKey int) types.Setting {
 	setting := defaultSetting()
 	// 单元测试等尚未初始化数据库的场景直接返回默认值，避免空指针
 	if database.DB == nil {
 		return setting
 	}
+	if userKey < 0 {
+		userKey = 0
+	}
+	// 普通用户第一次读取时补一份独立设置（新用户创建时也会复制，这里兜底历史用户）
+	EnsureUserDefaults(userKey)
 	row := database.DB.QueryRow(`
 		SELECT id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, backgroundImage, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, memoFileDir, saveBingWallpaper
 		FROM nav_setting
+		WHERE user_id = ?
 		ORDER BY id ASC
 		LIMIT 1;
-		`)
+		`, userKey)
 	var (
 		hideAdmin           sql.NullBool
 		hideGithub          sql.NullBool
@@ -131,15 +142,29 @@ func GetSetting() types.Setting {
 	return setting
 }
 
-// UpdateSetting 更新网站设置
+// UpdateSetting 更新 admin 的设置（兼容旧调用）
 func UpdateSetting(data types.Setting) error {
+	return UpdateSettingForUser(0, data)
+}
+
+// UpdateSettingForUser 更新某个用户的网站设置
+func UpdateSettingForUser(userKey int, data types.Setting) error {
+	if userKey < 0 {
+		userKey = 0
+	}
+	EnsureUserDefaults(userKey)
+	// 普通用户的便签附件固定放在自己的 users/<uid>/memo-files 下，不允许改到别的目录，
+	// 保证不同用户的数据在服务端完全分开
+	if userKey > 0 {
+		data.MemoFileDir = ""
+	}
 	// 存储目录先做校验与规范化：空字符串表示使用默认目录，非空时自动创建
 	memoFileDir, err := normalizeStorageDir(data.MemoFileDir)
 	if err != nil {
 		return fmt.Errorf("便签附件存储目录不可用：%w", err)
 	}
 	data.MemoFileDir = memoFileDir
-	// 壁纸固定保存在便签附件目录下的「每日壁纸」子目录，配置了便签附件目录时一并创建
+	// 壁纸固定保存在 admin 便签附件目录下的「每日壁纸」子目录，配置了便签附件目录时一并创建
 	if memoFileDir != "" {
 		if err := os.MkdirAll(filepath.Join(memoFileDir, bingWallpaperSubDir), 0o755); err != nil {
 			return fmt.Errorf("创建每日壁纸目录失败：%w", err)
@@ -148,10 +173,10 @@ func UpdateSetting(data types.Setting) error {
 	_, err = database.DB.Exec(`
 		UPDATE nav_setting
 		SET favicon = ?, title = ?, govRecord = ?, logo192 = ?, logo512 = ?, hideAdmin = ?, hideGithub = ?, hideMemo = ?, hideCatelogNav = ?, jumpTargetBlank = ?, backgroundImage = ?, defaultLogo = ?, defaultSearchEngine = ?, colorTheme = ?, cardShowDuration = ?, memoFileDir = ?, saveBingWallpaper = ?
-		WHERE id = (SELECT id FROM nav_setting ORDER BY id ASC LIMIT 1);
+		WHERE user_id = ?;
 		`, data.Favicon, data.Title, data.GovRecord, data.Logo192, data.Logo512,
 		data.HideAdmin, data.HideGithub, data.HideMemo, data.HideCatelogNav, data.JumpTargetBlank, data.BackgroundImage, data.DefaultLogo,
-		data.DefaultSearchEngine, data.ColorTheme, data.CardShowDuration, data.MemoFileDir, data.SaveBingWallpaper)
+		data.DefaultSearchEngine, data.ColorTheme, data.CardShowDuration, data.MemoFileDir, data.SaveBingWallpaper, userKey)
 	return err
 }
 
@@ -181,19 +206,27 @@ func resolveStorageDir(configured, fallback string) string {
 	return filepath.Clean(dir)
 }
 
-// MemoFileDir 返回当前生效的便签附件存储目录
+// MemoFileDir 返回 admin 当前生效的便签附件存储目录（兼容旧调用）
 func MemoFileDir() string {
-	if database.DB == nil {
-		return DefaultMemoFileDir
+	return MemoFileDirFor(0)
+}
+
+// MemoFileDirFor 返回某个用户当前生效的便签附件存储目录：
+// 没单独配置时使用该用户自己的默认目录 users/<uid>/memo-files
+func MemoFileDirFor(userKey int) string {
+	fallback := UserMemoFileDir(userKey)
+	// 普通用户固定使用自己的目录；只有 admin 可以自定义便签附件目录
+	if userKey > 0 || database.DB == nil {
+		return fallback
 	}
-	return resolveStorageDir(GetSetting().MemoFileDir, DefaultMemoFileDir)
+	return resolveStorageDir(GetSettingForUser(userKey).MemoFileDir, fallback)
 }
 
 // BingWallpaperDir 返回当前生效的必应每日壁纸存储目录：
-// 固定在便签附件存储目录下的「每日壁纸」子目录，不再单独配置
+// 固定在 admin 便签附件存储目录下的「每日壁纸」子目录（壁纸是共享资源），不再单独配置
 func BingWallpaperDir() string {
 	if database.DB == nil {
 		return DefaultBingWallpaperDir
 	}
-	return filepath.Join(MemoFileDir(), bingWallpaperSubDir)
+	return filepath.Join(MemoFileDirFor(0), bingWallpaperSubDir)
 }

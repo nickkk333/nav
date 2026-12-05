@@ -1,9 +1,7 @@
 import { ref } from 'vue'
 import type { Tool } from '../types'
 
-export const isLogin = () => {
-  return Boolean(localStorage.getItem('_token'))
-}
+export { isLogin } from './auth'
 
 /** 默认图标：前端公共资源 default.png（源文件在 ui/public/default.png，构建时拷贝到 ./public 供 go:embed 内嵌） */
 export const DEFAULT_LOGO_URL = `${import.meta.env.BASE_URL}default.png`

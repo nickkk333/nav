@@ -23,15 +23,25 @@ func memoMode(mode string) string {
 	return "simple"
 }
 
-// GetMemo 获取便签（单文档，id 固定为 1；没有记录时返回空文档）
+// GetMemo 获取 admin 的便签（兼容旧调用）
 func GetMemo() types.Memo {
+	return GetMemoForUser(0)
+}
+
+// GetMemoForUser 获取某个用户的便签（没有记录时返回空文档）
+func GetMemoForUser(userKey int) types.Memo {
+	if userKey < 0 {
+		userKey = 0
+	}
 	memo := types.Memo{Id: 1, Content: "", Mode: "simple", UpdatedAt: 0}
 	var (
+		id      int
 		content sql.NullString
 		mode    sql.NullString
 		updated sql.NullInt64
 	)
-	err := database.DB.QueryRow(`SELECT content, mode, updated_at FROM nav_memo WHERE id = 1;`).Scan(&content, &mode, &updated)
+	err := database.DB.QueryRow(`SELECT id, content, mode, updated_at FROM nav_memo WHERE user_id = ? ORDER BY id ASC LIMIT 1;`, userKey).
+		Scan(&id, &content, &mode, &updated)
 	if err == sql.ErrNoRows {
 		return memo
 	}
@@ -39,37 +49,61 @@ func GetMemo() types.Memo {
 		utils.CheckErr(err)
 		return memo
 	}
+	memo.Id = id
 	memo.Content = content.String
 	memo.Mode = memoMode(mode.String)
 	memo.UpdatedAt = updated.Int64
 	return memo
 }
 
-// SaveMemo 保存便签（整体覆盖）：写入前把旧文档归档一条历史版本，保留最近 MemoVersionLimit 条
+// SaveMemo 保存 admin 的便签（兼容旧调用）
 func SaveMemo(content string, mode string) types.Memo {
+	return SaveMemoForUser(0, content, mode)
+}
+
+// SaveMemoForUser 保存某个用户的便签（整体覆盖）：写入前把旧文档归档一条历史版本，保留最近 MemoVersionLimit 条
+func SaveMemoForUser(userKey int, content string, mode string) types.Memo {
+	if userKey < 0 {
+		userKey = 0
+	}
 	mode = memoMode(strings.TrimSpace(mode))
 	now := time.Now().UnixMilli()
-	old := GetMemo()
+	old := GetMemoForUser(userKey)
 	if old.Content != "" || old.Mode != "" {
-		if _, err := database.DB.Exec(`INSERT INTO nav_memo_version (content, mode, created_at) VALUES (?, ?, ?);`,
-			old.Content, old.Mode, now); err != nil {
+		if _, err := database.DB.Exec(`INSERT INTO nav_memo_version (user_id, content, mode, created_at) VALUES (?, ?, ?, ?);`,
+			userKey, old.Content, old.Mode, now); err != nil {
 			utils.CheckErr(err)
 		} else {
-			_, _ = database.DB.Exec(`DELETE FROM nav_memo_version WHERE id NOT IN (
-				SELECT id FROM nav_memo_version ORDER BY created_at DESC, id DESC LIMIT ?);`, MemoVersionLimit)
+			_, _ = database.DB.Exec(`DELETE FROM nav_memo_version WHERE user_id = ? AND id NOT IN (
+				SELECT id FROM nav_memo_version WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?);`,
+				userKey, userKey, MemoVersionLimit)
 		}
 	}
-	if _, err := database.DB.Exec(`INSERT INTO nav_memo (id, content, mode, updated_at) VALUES (1, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET content = excluded.content, mode = excluded.mode, updated_at = excluded.updated_at;`,
-		content, mode, now); err != nil {
+	res, err := database.DB.Exec(`UPDATE nav_memo SET content = ?, mode = ?, updated_at = ? WHERE user_id = ?;`,
+		content, mode, now, userKey)
+	if err != nil {
 		utils.CheckErr(err)
+	} else if affected, _ := res.RowsAffected(); affected == 0 {
+		if _, err := database.DB.Exec(`INSERT INTO nav_memo (user_id, content, mode, updated_at) VALUES (?, ?, ?, ?);`,
+			userKey, content, mode, now); err != nil {
+			utils.CheckErr(err)
+		}
 	}
 	return types.Memo{Id: 1, Content: content, Mode: mode, UpdatedAt: now}
 }
 
-// GetMemoVersions 获取便签历史版本（按创建时间倒序）
+// GetMemoVersions 获取 admin 的便签历史版本（兼容旧调用）
 func GetMemoVersions() []types.MemoVersion {
-	rows, err := database.DB.Query(`SELECT id, content, mode, created_at FROM nav_memo_version ORDER BY created_at DESC, id DESC LIMIT ?;`, MemoVersionLimit)
+	return GetMemoVersionsForUser(0)
+}
+
+// GetMemoVersionsForUser 获取某个用户的便签历史版本（按创建时间倒序）
+func GetMemoVersionsForUser(userKey int) []types.MemoVersion {
+	if userKey < 0 {
+		userKey = 0
+	}
+	rows, err := database.DB.Query(`SELECT id, content, mode, created_at FROM nav_memo_version WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;`,
+		userKey, MemoVersionLimit)
 	if err != nil {
 		utils.CheckErr(err)
 		return []types.MemoVersion{}
@@ -95,24 +129,40 @@ func GetMemoVersions() []types.MemoVersion {
 	return versions
 }
 
-// RestoreMemoVersion 按版本 id 恢复便签（恢复本身也会归档当前文档，可撤销）
+// RestoreMemoVersion 按版本 id 恢复 admin 的便签（兼容旧调用）
 func RestoreMemoVersion(id int) (types.Memo, bool) {
+	return RestoreMemoVersionForUser(id, 0)
+}
+
+// RestoreMemoVersionForUser 按版本 id 恢复某个用户的便签（恢复本身也会归档当前文档，可撤销）
+func RestoreMemoVersionForUser(id int, userKey int) (types.Memo, bool) {
+	if userKey < 0 {
+		userKey = 0
+	}
 	var (
 		content sql.NullString
 		mode    sql.NullString
 	)
-	err := database.DB.QueryRow(`SELECT content, mode FROM nav_memo_version WHERE id = ?;`, id).Scan(&content, &mode)
+	err := database.DB.QueryRow(`SELECT content, mode FROM nav_memo_version WHERE id = ? AND user_id = ?;`, id, userKey).Scan(&content, &mode)
 	if err != nil {
 		if err != sql.ErrNoRows {
 			utils.CheckErr(err)
 		}
 		return types.Memo{}, false
 	}
-	return SaveMemo(content.String, mode.String), true
+	return SaveMemoForUser(userKey, content.String, mode.String), true
 }
 
-// DeleteMemoVersion 删除某条便签历史版本
+// DeleteMemoVersion 删除 admin 的某条便签历史版本（兼容旧调用）
 func DeleteMemoVersion(id int) {
-	_, err := database.DB.Exec(`DELETE FROM nav_memo_version WHERE id = ?;`, id)
+	DeleteMemoVersionForUser(id, 0)
+}
+
+// DeleteMemoVersionForUser 删除某个用户的某条便签历史版本
+func DeleteMemoVersionForUser(id int, userKey int) {
+	if userKey < 0 {
+		userKey = 0
+	}
+	_, err := database.DB.Exec(`DELETE FROM nav_memo_version WHERE id = ? AND user_id = ?;`, id, userKey)
 	utils.CheckErr(err)
 }

@@ -15,8 +15,9 @@
 
     <el-table ref="tableRef" v-loading="loading" :data="engines" row-key="id">
       <el-table-column v-if="isCol('sort')" label="排序" width="70" align="center">
-        <template #default>
-          <el-icon class="drag-handle"><Rank /></el-icon>
+        <template #default="{ row }">
+          <!-- 共享搜索引擎由管理员排序，普通用户不能拖动 -->
+          <el-icon v-if="canManage(row)" class="drag-handle"><Rank /></el-icon>
         </template>
       </el-table-column>
       <el-table-column v-if="isCol('logo')" label="Logo" width="80">
@@ -33,25 +34,53 @@
       <el-table-column v-if="isCol('name')" prop="name" label="名称" width="140" />
       <el-table-column v-if="isCol('baseUrl')" prop="baseUrl" label="基础 URL" min-width="220" show-overflow-tooltip />
       <el-table-column v-if="isCol('queryParam')" prop="queryParam" label="查询参数" width="120" />
+      <el-table-column v-if="isAdmin" label="归属" width="100">
+        <template #default="{ row }">
+          <span class="readonly-cell">{{ row.ownerName || (row.ownerId === 0 ? 'admin' : row.ownerId) }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="isAdmin" label="共享" width="80" align="center">
+        <template #header>
+          <el-tooltip content="开启后所有普通用户都能看到这个搜索引擎；关闭则仅管理员可用" placement="top">
+            <span class="column-with-tip">共享</span>
+          </el-tooltip>
+        </template>
+        <template #default="{ row }">
+          <el-switch
+            v-if="row.ownerId === 0"
+            v-model="row.shared"
+            inline-prompt
+            active-text="开"
+            inactive-text="关"
+            @change="(val: boolean) => handleToggleShared(row, val)"
+          />
+          <span v-else class="readonly-cell">—</span>
+        </template>
+      </el-table-column>
       <el-table-column v-if="isCol('enabled')" label="启用" width="100">
         <template #default="{ row }">
           <el-switch
+            v-if="canManage(row)"
             v-model="row.enabled"
             inline-prompt
             active-text="开"
             inactive-text="关"
             @change="(val: boolean) => handleToggleEnabled(row, val)"
           />
+          <span v-else class="readonly-cell">{{ row.enabled ? '开' : '关' }}</span>
         </template>
       </el-table-column>
       <el-table-column label="操作" width="150" :fixed="isMobile ? false : 'right'">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">修改</el-button>
-          <el-popconfirm :title="`确定要删除 ${row.name} 吗？`" @confirm="handleDelete(row.id)">
-            <template #reference>
-              <el-button link type="danger">删除</el-button>
-            </template>
-          </el-popconfirm>
+          <template v-if="canManage(row)">
+            <el-button link type="primary" @click="openEdit(row)">修改</el-button>
+            <el-popconfirm :title="`确定要删除 ${row.name} 吗？`" @confirm="handleDelete(row.id)">
+              <template #reference>
+                <el-button link type="danger">删除</el-button>
+              </template>
+            </el-popconfirm>
+          </template>
+          <span v-else class="cell-status">共享</span>
         </template>
       </el-table-column>
     </el-table>
@@ -113,7 +142,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Loading, Plus, Rank, Refresh } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -130,6 +159,7 @@ import {
 } from '../../api'
 import { useIsMobile } from '../../composables/useIsMobile'
 import { useTableSortable } from '../../composables/useTableSortable'
+import { useAdminStore } from '../../stores/admin'
 import { useTableColumnsStore } from '../../stores/tableColumns'
 import type { TableColumnOption } from '../../stores/tableColumns'
 import TableColumnSettings from '../../components/TableColumnSettings.vue'
@@ -168,6 +198,12 @@ const isCol = (key: string) => cols.isVisible('searchEngines', key)
 
 /** 手机布局：操作列不再固定到右侧（固定列会遮住窄屏里本就不多的内容） */
 const isMobile = useIsMobile()
+
+const adminStore = useAdminStore()
+const isAdmin = computed(() => adminStore.isAdmin)
+const currentUserId = computed(() => Number(adminStore.store.user?.id ?? 0))
+/** 能否修改/删除：admin 全部可管，普通用户只能管自己的 */
+const canManage = (row: SearchEngine) => isAdmin.value || row.ownerId === currentUserId.value
 
 const engines = ref<SearchEngine[]>([])
 const loading = ref(false)
@@ -370,6 +406,18 @@ const handleToggleEnabled = async (row: SearchEngine, enabled: boolean) => {
     ElMessage.success(enabled ? '已启用' : '已停用')
   } catch (error) {
     row.enabled = !enabled
+    showApiWarning(error, '操作失败')
+  }
+}
+
+/** 管理员切换共享搜索引擎是否对所有用户可见 */
+const handleToggleShared = async (row: SearchEngine, shared: boolean) => {
+  try {
+    await fetchUpdateSearchEngine({ ...row, shared })
+    clearSearchEngineCache()
+    ElMessage.success(shared ? '已共享给所有用户' : '已取消共享')
+  } catch (error) {
+    row.shared = !shared
     showApiWarning(error, '操作失败')
   }
 }

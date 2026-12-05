@@ -20,7 +20,8 @@ func migration_2024_12_13() {
             name TEXT,
             sort INTEGER NOT NULL DEFAULT 0,
 						hide BOOLEAN,
-						"default" BOOLEAN
+						"default" BOOLEAN,
+						owner_id INTEGER NOT NULL DEFAULT 0
         );
     `
 
@@ -31,8 +32,8 @@ func migration_2024_12_13() {
 
 	// 3. 复制数据
 	sql_copy_data := `
-        INSERT INTO nav_catelog_new (id, name, sort, hide, "default")
-        SELECT id, name, sort, hide, "default" FROM nav_catelog;
+        INSERT INTO nav_catelog_new (id, name, sort, hide, "default", owner_id)
+        SELECT id, name, sort, hide, "default", IFNULL(owner_id, 0) FROM nav_catelog;
     `
 
 	_, err = DB.Exec(sql_copy_data)

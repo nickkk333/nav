@@ -72,24 +72,32 @@ import {
   Key,
   Search,
   Setting,
+  UserFilled,
 } from '@element-plus/icons-vue'
 import { useAdminStore } from '../../stores/admin'
 import { useTableColumnsStore } from '../../stores/tableColumns'
 import { useIsMobile } from '../../composables/useIsMobile'
+import { clearAuthToken } from '../../utils/auth'
 
 const COLLAPSE_KEY = 'admin-sidebar-collapsed'
 
-const menus = [
+const route = useRoute()
+const router = useRouter()
+const adminStore = useAdminStore()
+/** 当前登录用户是否管理员：只有管理员能看到「用户管理」入口 */
+const isAdmin = computed(() => adminStore.isAdmin)
+
+const baseMenus = [
   { key: 'tools', path: '/admin/tools', label: '工具管理', icon: Box },
   { key: 'categories', path: '/admin/categories', label: '分类管理', icon: Collection },
   { key: 'search-engines', path: '/admin/search-engines', label: '搜索引擎管理', icon: Search },
   { key: 'api-token', path: '/admin/api-token', label: 'API Token', icon: Key },
   { key: 'settings', path: '/admin/settings', label: '系统设置', icon: Setting },
 ]
-
-const route = useRoute()
-const router = useRouter()
-const adminStore = useAdminStore()
+/** 用户管理仅管理员可见 */
+const menus = computed(() =>
+  isAdmin.value ? [...baseMenus, { key: 'users', path: '/admin/users', label: '用户管理', icon: UserFilled }] : baseMenus
+)
 /** 手机布局：侧边栏改为顶部横向导航，且不支持折叠 */
 const isMobile = useIsMobile()
 
@@ -130,9 +138,9 @@ const toggleCollapse = () => {
 }
 
 const handleLogout = () => {
-  localStorage.removeItem('_token')
+  clearAuthToken()
   adminStore.reset()
-  router.replace('/')
+  router.replace('/login')
 }
 
 // ==================== 表格列配置：多设备端同步 ====================
@@ -146,6 +154,8 @@ const onVisibilityChange = () => {
   if (document.visibilityState === 'visible') syncTableColumns()
 }
 onMounted(() => {
+  // 拉取后台数据：用户管理入口、各管理页的权限判断都依赖当前用户角色
+  void adminStore.load()
   syncTableColumns()
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('focus', syncTableColumns)

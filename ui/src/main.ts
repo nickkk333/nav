@@ -11,7 +11,11 @@ import './styles/productivity.css'
 
 import App from './App.vue'
 import router from './router'
+import { initAuth } from './utils/auth'
 import { initTheme } from './utils/theme'
+
+// 先恢复/清理登录态，再挂载路由，避免用过期 token 进入受保护页面
+initAuth()
 
 const app = createApp(App)
 

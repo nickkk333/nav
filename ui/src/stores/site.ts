@@ -61,6 +61,7 @@ export const useSiteStore = defineStore('site', () => {
         catelogs: res?.catelogs ?? [],
         setting,
         siteConfig: { ...defaultSiteConfig, ...(res?.siteConfig ?? {}) },
+        user: res?.user,
       }
       return data.value
     } finally {

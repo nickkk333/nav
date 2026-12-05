@@ -1,21 +1,25 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
+import { isAdminLogin, isLogin } from '../utils/auth'
 
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
     name: 'home',
     component: () => import('../views/HomeView.vue'),
+    meta: { requiresAuth: true },
   },
   {
     path: '/login',
     name: 'login',
     component: () => import('../views/LoginView.vue'),
+    meta: { public: true },
   },
   {
     path: '/about',
     name: 'about',
     component: () => import('../views/AboutView.vue'),
+    meta: { requiresAuth: true },
   },
   {
     path: '/admin',
@@ -51,6 +55,12 @@ const routes: RouteRecordRaw[] = [
         name: 'admin-settings',
         component: () => import('../views/admin/SettingView.vue'),
       },
+      {
+        path: 'users',
+        name: 'admin-users',
+        component: () => import('../views/admin/UsersView.vue'),
+        meta: { requiresAdmin: true },
+      },
     ],
   },
   {
@@ -64,10 +74,23 @@ const router = createRouter({
   routes,
 })
 
-// 后台页面需要登录态
+// 除登录页外，所有页面（含主页与后台）都需要先登录
 router.beforeEach((to) => {
-  if (to.meta.requiresAuth && !localStorage.getItem('_token')) {
+  if (to.meta.public) {
+    // 已登录时不必再看登录页，回到原本要访问的页面
+    if (to.name === 'login' && isLogin()) {
+      const redirect = to.query.redirect
+      const safe = typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')
+      return { path: safe ? redirect : '/' }
+    }
+    return true
+  }
+  if (!isLogin()) {
     return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  // 用户管理仅管理员可进入；普通用户直接访问时退回工具管理
+  if (to.meta.requiresAdmin && !isAdminLogin()) {
+    return { path: '/admin/tools' }
   }
   return true
 })

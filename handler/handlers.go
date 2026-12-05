@@ -16,8 +16,25 @@ import (
 	"github.com/nickkk333/nav/utils"
 )
 
+// actorOwnerKey 当前请求的数据归属键：admin 的共享数据为 0，普通用户为自己的 uid
+func actorOwnerKey(c *gin.Context) int {
+	return middleware.ActorFromContext(c).ToolOwnerID()
+}
+
+// respondError 统一的错误返回
+func respondError(c *gin.Context, status int, err error) {
+	message := "操作失败"
+	if err != nil {
+		message = err.Error()
+	}
+	c.JSON(status, gin.H{
+		"success":      false,
+		"errorMessage": message,
+	})
+}
+
 func ExportToolsHandler(c *gin.Context) {
-	tools := service.GetAllTool()
+	tools := service.GetToolsForActor(middleware.ActorFromContext(c))
 	c.JSON(200, gin.H{
 		"success": true,
 		"message": "导出工具成功",
@@ -31,7 +48,7 @@ func ExportAllHandler(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"success": true,
 		"message": "导出数据成功",
-		"data":    service.ExportBackupData(),
+		"data":    service.ExportBackupDataForUser(actorOwnerKey(c)),
 	})
 }
 
@@ -57,7 +74,7 @@ func ImportAllHandler(c *gin.Context) {
 		})
 		return
 	}
-	if err := service.ImportBackupData(data); err != nil {
+	if err := service.ImportBackupDataForUser(data, actorOwnerKey(c)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success":      false,
 			"errorMessage": err.Error(),
@@ -87,8 +104,8 @@ func ImportToolsHandler(c *gin.Context) {
 		})
 		return
 	}
-	// 导入所有工具（兼容旧接口，只处理工具）
-	if err := service.ImportTools(tools); err != nil {
+	// 导入所有工具（兼容旧接口，只处理工具），归属当前用户
+	if err := service.ImportTools(tools, actorOwnerKey(c)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success":      false,
 			"errorMessage": err.Error(),
@@ -102,19 +119,16 @@ func ImportToolsHandler(c *gin.Context) {
 }
 
 func DeleteApiTokenHandler(c *gin.Context) {
-	// 删除 Token
-	id := c.Param("id")
-	sql_delete_api_token := `
-		UPDATE nav_api_token
-		SET disabled = 1
-		WHERE id = ?;
-		`
-	stmt, err := database.DB.Prepare(sql_delete_api_token)
-	utils.CheckErr(err)
-	res, err := stmt.Exec(id)
-	utils.CheckErr(err)
-	_, err = res.RowsAffected()
-	utils.CheckErr(err)
+	// 删除 Token：admin 可删全部，普通用户只能删自己的
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		respondError(c, http.StatusBadRequest, err)
+		return
+	}
+	if err := service.DisableApiToken(id, middleware.ActorFromContext(c)); err != nil {
+		respondError(c, http.StatusForbidden, err)
+		return
+	}
 	c.JSON(200, gin.H{
 		"success": true,
 		"message": "删除 API Token 成功",
@@ -132,9 +146,29 @@ func AddApiTokenHandler(c *gin.Context) {
 		})
 		return
 	}
+	actor := middleware.ActorFromContext(c)
+	ownerID := actor.ToolOwnerID()
+	// 只有 admin 可以给别人生成 Token；普通用户强制归属自己
+	if actor.IsAdmin && token.OwnerId > 0 {
+		if _, ok := database.GetUserByID(token.OwnerId); !ok {
+			respondError(c, http.StatusBadRequest, nil)
+			return
+		}
+		ownerID = token.OwnerId
+	}
 	newId := utils.GenerateId()
+	// 普通用户的 API Token 与其唯一识别码绑定（识别码永久不变，改密码不影响 Token）
+	uniqueCode := ""
+	if ownerID > 0 {
+		owner, ok := database.GetUserByID(ownerID)
+		if !ok {
+			respondError(c, http.StatusBadRequest, nil)
+			return
+		}
+		uniqueCode = owner.UniqueCode
+	}
 	var signedJwt string
-	signedJwt, err = utils.SignJWTForAPI(token.Name, newId)
+	signedJwt, err = utils.SignJWTForAPI(token.Name, newId, uniqueCode)
 	if err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -143,12 +177,16 @@ func AddApiTokenHandler(c *gin.Context) {
 		})
 		return
 	}
-	service.AddApiTokenInDB(types.Token{
+	if err := service.AddApiTokenInDB(types.Token{
 		Name:     token.Name,
 		Value:    signedJwt,
 		Id:       newId,
 		Disabled: 0,
-	})
+		OwnerId:  ownerID,
+	}); err != nil {
+		respondError(c, http.StatusInternalServerError, err)
+		return
+	}
 	// 签名 jwt
 	c.JSON(200, gin.H{
 		"success": true,
@@ -171,9 +209,10 @@ func UpdateSettingHandler(c *gin.Context) {
 		})
 		return
 	}
+	ownerKey := actorOwnerKey(c)
 	logger.LogInfo("更新配置: %+v", data)
-	oldSetting := service.GetSetting()
-	err := service.UpdateSetting(data)
+	oldSetting := service.GetSettingForUser(ownerKey)
+	err := service.UpdateSettingForUser(ownerKey, data)
 	if err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -190,6 +229,7 @@ func UpdateSettingHandler(c *gin.Context) {
 	})
 }
 
+// UpdateUserHandler 用户修改自己的用户名与密码（唯一识别码永远不变）
 func UpdateUserHandler(c *gin.Context) {
 	var data types.UpdateUserDto
 	if err := c.ShouldBindJSON(&data); err != nil {
@@ -200,11 +240,60 @@ func UpdateUserHandler(c *gin.Context) {
 		})
 		return
 	}
-	if err := service.UpdateUser(data); err != nil {
+	if err := service.UpdateSelf(middleware.ActorFromContext(c), data.Name, data.Password); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":      false,
 			"errorMessage": err.Error(),
 		})
+		return
+	}
+	c.JSON(200, gin.H{
+		"success": true,
+		"message": "更新用户成功",
+	})
+}
+
+// GetUsersHandler 管理员查看用户列表（含唯一识别码，仅管理员可见）
+func GetUsersHandler(c *gin.Context) {
+	c.JSON(200, gin.H{
+		"success": true,
+		"data":    service.GetUsers(),
+	})
+}
+
+// CreateUserHandler 管理员创建用户：用户名由管理员填写，唯一识别码由服务端生成并作为初始密码
+func CreateUserHandler(c *gin.Context) {
+	var data types.CreateUserDto
+	if err := c.ShouldBindJSON(&data); err != nil {
+		respondError(c, http.StatusBadRequest, err)
+		return
+	}
+	user, err := service.CreateUser(data.Name, data.Role)
+	if err != nil {
+		respondError(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(200, gin.H{
+		"success": true,
+		"message": "创建用户成功",
+		"data":    user,
+	})
+}
+
+// AdminUpdateUserHandler 管理员修改用户：密码留空表示不改，唯一识别码不变
+func AdminUpdateUserHandler(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		respondError(c, http.StatusBadRequest, err)
+		return
+	}
+	var data types.AdminUpdateUserDto
+	if err := c.ShouldBindJSON(&data); err != nil {
+		respondError(c, http.StatusBadRequest, err)
+		return
+	}
+	if err := service.AdminUpdateUser(id, data.Name, data.Password, data.Role); err != nil {
+		respondError(c, http.StatusBadRequest, err)
 		return
 	}
 	c.JSON(200, gin.H{
@@ -224,7 +313,7 @@ func UpdateSiteConfigHandler(c *gin.Context) {
 		return
 	}
 	logger.LogInfo("更新网站配置: %+v", data)
-	err := service.UpdateSiteConfig(data)
+	err := service.UpdateSiteConfigForUser(actorOwnerKey(c), data)
 	if err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -263,7 +352,7 @@ func UpdateAdminTableColumnsHandler(c *gin.Context) {
 			return
 		}
 	}
-	if err := service.UpdateAdminHiddenColumns(hidden); err != nil {
+	if err := service.UpdateAdminHiddenColumnsForUser(actorOwnerKey(c), hidden); err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "errorMessage": err.Error()})
 		return
@@ -272,15 +361,16 @@ func UpdateAdminTableColumnsHandler(c *gin.Context) {
 }
 
 func GetAllHandler(c *gin.Context) {
-	tools := service.GetAllTool()
-	// 获取全部数据
-	catelogs := service.GetAllCatelog()
-	// 隐藏字段为 true 的工具 / 分类在主页始终不展示（登录与否都一样）；
-	// 后台管理走 /api/admin/all，不受这里影响，隐藏的工具和分类仍可在后台管理
+	actor := middleware.ActorFromContext(c)
+	// 普通用户只拿 admin 未隐藏的共享卡片 + 自己的卡片；admin 拿全部
+	tools := service.GetToolsForActor(actor)
+	catelogs := service.GetCatelogsForActor(actor)
+	// 兜底过滤：hide 只有 admin 能设置，普通用户的数据不会命中
 	tools = utils.FilterHideTools(tools, catelogs)
 	catelogs = utils.FilterHideCates(catelogs)
-	setting := service.GetSetting()
-	siteConfig := service.GetSiteConfig()
+	ownerKey := actor.ToolOwnerID()
+	setting := service.GetSettingForUser(ownerKey)
+	siteConfig := service.GetSiteConfigForUser(ownerKey)
 	c.JSON(200, gin.H{
 		"success": true,
 		"data": gin.H{
@@ -288,6 +378,11 @@ func GetAllHandler(c *gin.Context) {
 			"catelogs":   service.ToCatelogNames(catelogs),
 			"setting":    setting,
 			"siteConfig": siteConfig,
+			"user": gin.H{
+				"id":      actor.UserID,
+				"name":    actor.Name,
+				"isAdmin": actor.IsAdmin,
+			},
 		},
 	})
 }
@@ -329,7 +424,7 @@ func UploadImageHandler(c *gin.Context) {
 		})
 		return
 	}
-	url, err := service.SaveUploadedImage(fileHeader)
+	url, err := service.SaveUploadedImage(fileHeader, actorOwnerKey(c))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":      false,
@@ -400,13 +495,15 @@ func GetUploadedImageHandler(c *gin.Context) {
 }
 
 func GetAdminAllDataHandler(c *gin.Context) {
-	// 管理员获取全部数据，还有个用户名。
-	tools := service.GetAllTool()
-	catelogs := service.GetAllCatelog()
-	setting := service.GetSetting()
-	siteConfig := service.GetSiteConfig()
-	tokens := service.GetApiTokens()
-	userId, ok := c.Get("uid")
+	// 管理页数据：admin 看全部，普通用户看自己能管理的共享/私有数据
+	actor := middleware.ActorFromContext(c)
+	ownerKey := actor.ToolOwnerID()
+	tools := service.GetToolsForActor(actor)
+	catelogs := service.GetCatelogsForActor(actor)
+	setting := service.GetSettingForUser(ownerKey)
+	siteConfig := service.GetSiteConfigForUser(ownerKey)
+	tokens := service.GetApiTokensForUser(actor.UserID, actor.IsAdmin)
+	user, ok := database.GetUserByID(actor.UserID)
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":      false,
@@ -414,19 +511,28 @@ func GetAdminAllDataHandler(c *gin.Context) {
 		})
 		return
 	}
+	user.Password = ""
+	data := gin.H{
+		"tools":      tools,
+		"catelogs":   catelogs,
+		"setting":    setting,
+		"siteConfig": siteConfig,
+		"user": gin.H{
+			"name":       user.Name,
+			"id":         user.Id,
+			"role":       user.Role,
+			"isAdmin":    actor.IsAdmin,
+			"uniqueCode": user.UniqueCode,
+		},
+		"tokens":  tokens,
+		"isAdmin": actor.IsAdmin,
+	}
+	if actor.IsAdmin {
+		data["users"] = service.GetUsers()
+	}
 	c.JSON(200, gin.H{
 		"success": true,
-		"data": gin.H{
-			"tools":      tools,
-			"catelogs":   catelogs,
-			"setting":    setting,
-			"siteConfig": siteConfig,
-			"user": gin.H{
-				"name": c.GetString("username"),
-				"id":   userId,
-			},
-			"tokens": tokens,
-		},
+		"data":    data,
 	})
 }
 
@@ -458,6 +564,8 @@ func LoginHandler(c *gin.Context) {
 	// 生成 token
 	token, err := utils.SignJWT(user, data.Remember)
 	utils.CheckErr(err)
+	// 不把密码哈希返回给前端
+	user.Password = ""
 
 	c.JSON(200, gin.H{
 		"success": true,
@@ -490,10 +598,15 @@ func AddToolHandler(c *gin.Context) {
 		return
 	}
 
-	// 排序落点与全表排序值重排都由 service.AddTool 处理：
+	actor := middleware.ActorFromContext(c)
+	// hide 只有 admin 能设置，普通用户新增/编辑自己的卡片时忽略该字段
+	if !actor.IsAdmin {
+		data.Hide = false
+	}
+	// 排序落点与排序值重排都由 service.AddTool 处理：
 	// -1（默认）或负数排到最后；0 或留空排到最前；正数插入到该序号位置，最终排序值从 1 开始依次递增
 	// 图标先按提交的值入库，不在这里同步抓取（抓图标要访问目标站点，最长 10s+，会把接口卡住）
-	id, err := service.AddTool(data)
+	id, err := service.AddTool(data, actor.ToolOwnerID())
 	if err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -503,7 +616,7 @@ func AddToolHandler(c *gin.Context) {
 		return
 	}
 	// 工具已入库，图标交给后台抓：抓到后回写 nav_table，前台先用名称首字符占位
-	fetching := service.StartToolLogoFetchAsync(int(id), data.Name, data.Url, data.Logo, data.LogoName)
+	fetching := service.StartToolLogoFetchAsync(int(id), data.Name, data.Url, data.Logo, data.LogoName, actor.ToolOwnerID())
 	c.JSON(200, gin.H{
 		"success": true,
 		"message": "添加成功",
@@ -528,7 +641,19 @@ func DeleteToolHandler(c *gin.Context) {
 		})
 		return
 	}
+	ownerID, ok := service.GetToolOwner(numberId)
+	if !ok {
+		respondError(c, http.StatusNotFound, nil)
+		return
+	}
+	if !middleware.ActorFromContext(c).CanManage(ownerID) {
+		respondError(c, http.StatusForbidden, service.ErrForbidden)
+		return
+	}
 	logo, logoName := service.GetToolLogoById(numberId)
+	if _, err := database.DB.Exec(`DELETE FROM nav_user_tool WHERE tool_id = ?;`, numberId); err != nil {
+		utils.CheckErr(err)
+	}
 	if _, err := database.DB.Exec(`DELETE FROM nav_table WHERE id = ?;`, numberId); err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -583,14 +708,30 @@ func UpdateToolHandler(c *gin.Context) {
 		})
 		return
 	}
+	actor := middleware.ActorFromContext(c)
+	ownerID, ok := service.GetToolOwner(data.Id)
+	if !ok {
+		respondError(c, http.StatusNotFound, nil)
+		return
+	}
+	if !actor.CanManage(ownerID) {
+		respondError(c, http.StatusForbidden, service.ErrForbidden)
+		return
+	}
 	// 先取出旧的图标网址与本地图片名：用于判断 logo 网址有没有被改动（没改动时图标按原有规则处理）
 	oldLogo, oldLogoName := service.GetToolLogoById(data.Id)
 	// 处理图标：logo 网址被改成图片外链时先按填写的地址下载这张图片（下载不到则回退），
-	// 改成空与其他内容时按工具网址抓取网站图标（抓不到用 gstatic 兜底），拿到图标就下载到 data/images：
+	// 改成空与其他内容时按工具网址抓取网站图标（抓不到用 gstatic 兜底），拿到图标就下载到该用户的 images 目录：
 	// logo 存图标网址、logoName 存图片名；都拿不到则都置空，前台显示默认图标 default.png
-	resolved := service.ResolveUpdatedToolLogo(data.Name, data.Url, data.Logo, data.LogoName, oldLogo)
+	resolved := service.ResolveUpdatedToolLogo(data.Name, data.Url, data.Logo, data.LogoName, oldLogo, ownerID)
 	data.Logo, data.LogoName = resolved.Logo, resolved.LogoName
-	service.UpdateTool(data)
+	if !actor.IsAdmin {
+		data.Hide = false
+	}
+	if err := service.UpdateTool(data, actor); err != nil {
+		respondError(c, http.StatusForbidden, err)
+		return
+	}
 	// 图标换掉（含改名后文件名变化、或置空）时删除旧的本地图片
 	if (oldLogoName != "" || oldLogo != "") && (oldLogoName != data.LogoName || oldLogo != data.Logo) {
 		service.RemoveToolLogoIfUnused(oldLogo, oldLogoName)
@@ -622,6 +763,19 @@ func UploadToolLogoHandler(c *gin.Context) {
 		})
 		return
 	}
+	actor := middleware.ActorFromContext(c)
+	ownerID, ownOK := service.GetToolOwner(id)
+	if !ownOK {
+		c.JSON(http.StatusNotFound, gin.H{
+			"success":      false,
+			"errorMessage": "工具不存在",
+		})
+		return
+	}
+	if !actor.CanManage(ownerID) {
+		respondError(c, http.StatusForbidden, service.ErrForbidden)
+		return
+	}
 	// 图片名用工具名称生成，所以先取出名称；原图标用于上传后清理被替换掉的旧图片
 	name, oldLogo, oldLogoName, ok := service.GetToolNameAndLogoById(id)
 	if !ok {
@@ -631,7 +785,7 @@ func UploadToolLogoHandler(c *gin.Context) {
 		})
 		return
 	}
-	savedName, err := service.SaveToolLogoFromUpload(name, fileHeader)
+	savedName, err := service.SaveToolLogoFromUpload(name, fileHeader, ownerID)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":      false,
@@ -673,7 +827,11 @@ func AddCatelogHandler(c *gin.Context) {
 		})
 		return
 	}
-	service.AddCatelog(data)
+	actor := middleware.ActorFromContext(c)
+	if !actor.IsAdmin {
+		data.Hide = false
+	}
+	service.AddCatelog(data, actor.ToolOwnerID())
 
 	c.JSON(200, gin.H{
 		"success": true,
@@ -684,10 +842,14 @@ func AddCatelogHandler(c *gin.Context) {
 func DeleteCatelogHandler(c *gin.Context) {
 	// 删除分类（同时删除该分类下的所有工具）
 	id := c.Param("id")
-	err := service.DeleteCatelog(id)
+	err := service.DeleteCatelog(id, middleware.ActorFromContext(c))
 	if err != nil {
+		status := http.StatusInternalServerError
+		if err == service.ErrForbidden {
+			status = http.StatusForbidden
+		}
 		utils.CheckErr(err)
-		c.JSON(http.StatusInternalServerError, gin.H{
+		c.JSON(status, gin.H{
 			"success":      false,
 			"errorMessage": err.Error(),
 		})
@@ -710,7 +872,14 @@ func UpdateCatelogHandler(c *gin.Context) {
 		})
 		return
 	}
-	service.UpdateCatelog(data)
+	if err := service.UpdateCatelog(data, middleware.ActorFromContext(c)); err != nil {
+		status := http.StatusInternalServerError
+		if err == service.ErrForbidden {
+			status = http.StatusForbidden
+		}
+		respondError(c, status, err)
+		return
+	}
 
 	c.JSON(200, gin.H{
 		"success": true,
@@ -729,7 +898,7 @@ func UpdateCatelogsSortHandler(c *gin.Context) {
 		return
 	}
 
-	err := service.UpdateCatelogsSort(updates)
+	err := service.UpdateCatelogsSort(updates, middleware.ActorFromContext(c))
 	if err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -799,7 +968,15 @@ func UpdateToolsSortHandler(c *gin.Context) {
 		return
 	}
 
-	err := service.UpdateToolsSort(updates)
+	actor := middleware.ActorFromContext(c)
+	var err error
+	if actor.IsAdmin {
+		// admin 改的是共享数据的真实排序
+		err = service.UpdateToolsSort(updates, actor)
+	} else {
+		// 普通用户首页拖动只保存个人排序，不影响 admin 与其他用户
+		err = service.UpdateUserToolsSort(actor.UserID, updates)
+	}
 	if err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -815,11 +992,39 @@ func UpdateToolsSortHandler(c *gin.Context) {
 	})
 }
 
+// UpdateHomeToolDefaultHandler 设置某张卡片是否在首页「默认」分类显示：
+// admin 改共享数据的默认值，普通用户改自己的个人覆盖
+func UpdateHomeToolDefaultHandler(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		respondError(c, http.StatusBadRequest, err)
+		return
+	}
+	var data types.UpdateHomeToolDefaultDto
+	if err := c.ShouldBindJSON(&data); err != nil {
+		respondError(c, http.StatusBadRequest, err)
+		return
+	}
+	if err := service.SetToolShowInDefault(middleware.ActorFromContext(c), id, data.ShowInDefault); err != nil {
+		status := http.StatusInternalServerError
+		if err == service.ErrForbidden {
+			status = http.StatusForbidden
+		}
+		respondError(c, status, err)
+		return
+	}
+	c.JSON(200, gin.H{
+		"success": true,
+		"message": "已保存",
+	})
+}
+
 // ==================== 搜索引擎相关处理函数 ====================
 
 // 获取所有搜索引擎
 func GetAllSearchEnginesHandler(c *gin.Context) {
-	engines, err := database.GetAllSearchEngines()
+	actor := middleware.ActorFromContext(c)
+	engines, err := database.GetSearchEnginesForUser(actor.UserID, actor.IsAdmin)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success":      false,
@@ -835,7 +1040,8 @@ func GetAllSearchEnginesHandler(c *gin.Context) {
 
 // 获取启用的搜索引擎（用于前端搜索功能）
 func GetEnabledSearchEnginesHandler(c *gin.Context) {
-	engines, err := database.GetEnabledSearchEngines()
+	actor := middleware.ActorFromContext(c)
+	engines, err := database.GetEnabledSearchEnginesForUser(actor.UserID, actor.IsAdmin)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success":      false,
@@ -849,14 +1055,15 @@ func GetEnabledSearchEnginesHandler(c *gin.Context) {
 	})
 }
 
-// 获取默认搜索引擎（公开接口，前台未登录也可调用）：用于回车无匹配卡片、或按 Ctrl+Enter 时的「默认搜索引擎」解析。
+// 获取默认搜索引擎：用于回车无匹配卡片、或按 Ctrl+Enter 时的「默认搜索引擎」解析（需登录）。
 // ignoreEnabled=true（Ctrl+Enter）不考虑是否有启用的引擎，直接用设置：自动→所有已存在引擎的第一个，特定→选中的那个；
 // ignoreEnabled=false（回车）按规则解析：
 //   - 自动：有启用的用第一个启用的，没有启用的用所有已存在引擎的第一个；
 //   - 特定引擎：有启用的用第一个启用的，没有启用的（全禁用）才用选中的那个（若被删除则回落所有第一个）。
 func GetDefaultSearchEngineHandler(c *gin.Context) {
 	ignoreEnabled := c.Query("ignoreEnabled") == "1"
-	engines, err := database.GetAllSearchEngines()
+	actor := middleware.ActorFromContext(c)
+	engines, err := database.GetSearchEnginesForUser(actor.UserID, actor.IsAdmin)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success":      false,
@@ -864,7 +1071,7 @@ func GetDefaultSearchEngineHandler(c *gin.Context) {
 		})
 		return
 	}
-	setting := service.GetSetting()
+	setting := service.GetSettingForUser(actor.ToolOwnerID())
 	// 按 sort 排序，保证「第一个」稳定
 	all := make([]types.SearchEngine, len(engines))
 	copy(all, engines)
@@ -945,6 +1152,10 @@ func AddSearchEngineHandler(c *gin.Context) {
 		return
 	}
 
+	actor := middleware.ActorFromContext(c)
+	// 归属当前用户：admin 新建的是共享引擎，普通用户新建的只归自己
+	engine.OwnerId = actor.ToolOwnerID()
+	engine.Shared = actor.IsAdmin
 	id, err := database.AddSearchEngine(engine)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -990,7 +1201,7 @@ func SaveSearchEngineLogoHandler(c *gin.Context) {
 		return
 	}
 
-	localUrl, err := service.SaveSearchEngineLogo(data.Name, data.Logo)
+	localUrl, err := service.SaveSearchEngineLogo(data.Name, data.Logo, actorOwnerKey(c))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":      false,
@@ -1031,6 +1242,21 @@ func UpdateSearchEngineHandler(c *gin.Context) {
 		return
 	}
 	engine.Id = id
+	actor := middleware.ActorFromContext(c)
+	ownerID, ok := database.GetSearchEngineOwner(id)
+	if !ok {
+		respondError(c, http.StatusNotFound, nil)
+		return
+	}
+	if !actor.CanManage(ownerID) {
+		respondError(c, http.StatusForbidden, service.ErrForbidden)
+		return
+	}
+	// 归属不能通过表单改；普通用户自己的引擎不存在共享开关
+	engine.OwnerId = ownerID
+	if !actor.IsAdmin {
+		engine.Shared = false
+	}
 
 	oldLogo := searchEngineLogoById(id)
 	err = database.UpdateSearchEngine(engine)
@@ -1064,6 +1290,15 @@ func DeleteSearchEngineHandler(c *gin.Context) {
 		return
 	}
 
+	ownerID, ok := database.GetSearchEngineOwner(id)
+	if !ok {
+		respondError(c, http.StatusNotFound, nil)
+		return
+	}
+	if !middleware.ActorFromContext(c).CanManage(ownerID) {
+		respondError(c, http.StatusForbidden, service.ErrForbidden)
+		return
+	}
 	oldLogo := searchEngineLogoById(id)
 	err = database.DeleteSearchEngine(id)
 	if err != nil {
@@ -1097,7 +1332,8 @@ func UpdateSearchEngineSortHandler(c *gin.Context) {
 		return
 	}
 
-	err = database.UpdateSearchEngineSort(sortData)
+	actor := middleware.ActorFromContext(c)
+	err = database.UpdateSearchEngineSort(actor.UserID, actor.IsAdmin, sortData)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success":      false,

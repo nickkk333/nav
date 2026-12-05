@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -8,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/nickkk333/nav/database"
+	"github.com/nickkk333/nav/types"
 	"github.com/nickkk333/nav/utils"
 )
 
@@ -106,10 +109,21 @@ func JWTMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// API Token 直接放行
-		if database.HasApiToken(rawToken) {
-			c.Set("username", "apiToken")
-			c.Set("uid", 1)
+		// API Token：按 Token 的 owner_id 解析成对应用户（0 = admin），
+		// 之后所有接口都以该用户身份操作，不能越权访问别人的数据。
+		// 普通用户的 Token 必须与该用户的唯一识别码绑定（生成时写入派生值），防止拿别人的 Token 冒用。
+		if tokenID, ownerID, tokenName, ok := database.GetApiTokenOwner(rawToken); ok {
+			if ownerID > 0 {
+				user, exist := database.GetUserByID(ownerID)
+				if !exist || !utils.ValidateAPITokenCode(rawToken, user.UniqueCode, tokenID) {
+					unauthorized(c)
+					return
+				}
+			}
+			setActor(c, ownerID, tokenName)
+			if c.IsAborted() {
+				return
+			}
 			c.Next()
 			return
 		}
@@ -125,8 +139,85 @@ func JWTMiddleware() gin.HandlerFunc {
 			unauthorized(c)
 			return
 		}
-		c.Set("username", claims["name"])
-		c.Set("uid", claims["id"])
+		uid := claimInt(claims["id"])
+		if uid <= 0 {
+			unauthorized(c)
+			return
+		}
+		setActor(c, uid, fmt.Sprint(claims["name"]))
+		if c.IsAborted() {
+			return
+		}
+		c.Next()
+	}
+}
+
+// setActor 解析用户 id 对应的角色并写入上下文：
+// uid=0 视为 admin；其他 id 查库确认用户仍然存在（用户名/角色以库为准，改名后旧 token 也能用）
+func setActor(c *gin.Context, uid int, tokenName string) {
+	isAdmin := uid == 0
+	name := tokenName
+	if uid == 0 {
+		// owner_id=0 的 API Token 代表 admin：解析成真实管理员账号，
+		// 这样用户信息、Token 列表等按 uid 工作的接口也能正常使用
+		if admin, ok := database.GetFirstAdmin(); ok {
+			uid = admin.Id
+			name = admin.Name
+		}
+	} else {
+		user, ok := database.GetUserByID(uid)
+		if !ok {
+			unauthorized(c)
+			return
+		}
+		isAdmin = user.Role == "admin"
+		name = user.Name
+	}
+	c.Set("uid", uid)
+	c.Set("username", name)
+	c.Set("isAdmin", isAdmin)
+	c.Set("actor", types.Actor{UserID: uid, Name: name, IsAdmin: isAdmin})
+}
+
+// claimInt JWT 的数值 claim 解析出来可能是 float64，也可能是 json.Number/int
+func claimInt(value any) int {
+	switch v := value.(type) {
+	case float64:
+		return int(v)
+	case float32:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case json.Number:
+		n, _ := v.Int64()
+		return int(n)
+	}
+	return 0
+}
+
+// ActorFromContext 取出当前请求的操作者（未登录时返回 zero 值）
+func ActorFromContext(c *gin.Context) types.Actor {
+	if actor, ok := c.Get("actor"); ok {
+		if a, ok := actor.(types.Actor); ok {
+			return a
+		}
+	}
+	return types.Actor{UserID: c.GetInt("uid"), Name: c.GetString("username"), IsAdmin: c.GetBool("isAdmin")}
+}
+
+// RequireAdmin 只允许 admin 访问（用户管理、共享数据的 hide 等）
+func RequireAdmin() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !c.GetBool("isAdmin") {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success":      false,
+				"errorMessage": "仅管理员可操作",
+			})
+			c.Abort()
+			return
+		}
 		c.Next()
 	}
 }
