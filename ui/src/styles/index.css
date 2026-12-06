@@ -1476,6 +1476,11 @@ body.card-dragging .content.cards .card-box.card-editable {
   background-color: var(--el-color-warning-light-9);
 }
 
+/* 工具管理：表格先按分类分组排列，每个分类的第一行加一条淡分隔线（第一行贴着表头，不用加） */
+.admin-card .el-table .row-cate-start:not(:first-child) > td.el-table__cell {
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
 /* 行内编辑：排序列（拖拽手柄 + 序号，序号只读，改排序只能拖） */
 .sort-cell {
   display: flex;

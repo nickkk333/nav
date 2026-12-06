@@ -65,7 +65,7 @@
           <span class="column-with-tip">
             排序
             <el-tooltip
-              content="拖动只改你自己的顺序：共享工具和自己的工具可以混排，不影响其他用户"
+              content="序号是分类内的顺序；列表先按分类顺序、再按分类内的顺序排列，与首页默认栏一致。同一分类内可以拖动排序，跨分类不能拖动，只改你自己的顺序，不影响其他用户"
               placement="top"
             >
               <el-icon><QuestionFilled /></el-icon>
@@ -75,7 +75,7 @@
         <template #default="{ row }">
           <div class="sort-cell">
             <el-icon v-if="canReorderRow(row)" class="drag-handle"><Rank /></el-icon>
-            <span class="sort-value">{{ row.userSort || row.sort }}</span>
+            <span class="sort-value">{{ rowOrderMap.get(row.id) }}</span>
           </div>
         </template>
       </el-table-column>
@@ -526,11 +526,31 @@ const toolRules: FormRules = {
 }
 
 /**
- * 表格数据：设置了个人顺序的工具按 1..n 排在前面，其余（新加的工具、管理员视角下其他用户的工具）
- * 按后端默认顺序追加在后面。与后端 applyUserToolOrder 的规则一致。
+ * 分类在表格里的先后：与首页默认栏的分类顺序一致（后端已按当前用户的分类个人顺序返回）。
+ * 不在分类列表里的工具（未分类、分类已删除或对当前用户隐藏）归到最后的「未分类」块。
+ */
+const catelogRankMap = computed(() => {
+  const map = new Map<number, number>()
+  catelogs.value.forEach((item, index) => map.set(item.id, index))
+  return map
+})
+
+const catelogRank = (row: Tool) => catelogRankMap.value.get(row.catelogId ?? 0) ?? Number.MAX_SAFE_INTEGER
+
+/** 两个工具是否属于同一分类（未分类也算一类，用于限制只能在同一分类内拖动） */
+const sameCatelog = (a: Tool, b: Tool) => (a.catelogId ?? 0) === (b.catelogId ?? 0)
+
+/**
+ * 表格数据：先按分类顺序把同一分类的工具排在一起（与首页默认栏一致），
+ * 同一分类内再按当前用户的个人顺序（没排过的工具、管理员视角下其他用户的工具按默认顺序追加在后面）。
+ * 与后端 applyUserToolOrder 的规则一致，只是多了一层「先按分类分组」。
  */
 const sortedTools = computed(() =>
   [...allTools.value].sort((a, b) => {
+    const cateOrder = catelogRank(a) - catelogRank(b)
+    if (cateOrder !== 0) {
+      return cateOrder
+    }
     const rankA = hasUserSort(a) ? 0 : 1
     const rankB = hasUserSort(b) ? 0 : 1
     if (rankA !== rankB) {
@@ -542,6 +562,19 @@ const sortedTools = computed(() =>
     return (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id
   })
 )
+
+/** 排序列显示「分类内序号」：同一分类里从 1 开始，和首页默认栏里该分类的卡片顺序对应 */
+const rowOrderMap = computed(() => {
+  const map = new Map<number, number>()
+  const counters = new Map<number, number>()
+  sortedTools.value.forEach((row) => {
+    const key = row.catelogId ?? 0
+    const next = (counters.get(key) ?? 0) + 1
+    counters.set(key, next)
+    map.set(row.id, next)
+  })
+  return map
+})
 
 const filteredTools = computed(() =>
   // 订阅拼音分包就绪状态：分包加载完自动重算，补上拼音匹配结果（见 utils/match.ts）
@@ -581,8 +614,8 @@ const reload = () => loadData(true)
 // ==================== 拖拽排序 ====================
 
 /**
- * 把个人顺序重写成 1..n：共享工具和当前用户自己的工具都可以参与混排，
- * 管理员视角下其他人的工具不在个人顺序里，保持默认顺序追加在后面。
+ * 把个人顺序重写成 1..n：按表格当前的分组顺序（分类顺序 + 分类内顺序）编号，
+ * 所以首页各分类里的卡片相对顺序与这里完全一致；其他用户的工具不参与（保持追加在后面）。
  */
 const buildSortUpdates = (list: Tool[]) => {
   const updates: { id: number; sort: number }[] = []
@@ -610,6 +643,10 @@ const persistSort = async (movedId: number, targetId: number) => {
   if (!canReorderRow(moved)) {
     return
   }
+  // 双保险：跨分类不允许拖动（拖动过程中 canMove 已拦截）
+  if (!sameCatelog(moved, list[to])) {
+    return
+  }
   list.splice(from, 1)
   list.splice(to, 0, moved)
   // 先写回本地，表格立即按新顺序刷新；保存的是当前用户的个人顺序，不影响其他人
@@ -628,6 +665,15 @@ useTableSortable({
   tableRef,
   rows: pagedData,
   draggable: '.row-personal',
+  // 只能在同一分类内拖动：拖到别的分类（含未分类）的位置时不接收
+  canMove: (dragged, related) => {
+    const moved = toolOfRow(dragged)
+    const target = toolOfRow(related)
+    if (!moved || !target) {
+      return true
+    }
+    return canReorderRow(moved) && sameCatelog(moved, target)
+  },
   onEnd: (oldIndex, newIndex) => {
     const moved = pagedData.value[oldIndex]
     const target = pagedData.value[newIndex]
@@ -699,10 +745,25 @@ const isDirty = (row: Tool) => {
 
 const isSaving = (row: Tool) => savingMap[row.id] === true
 
-const rowClassName = ({ row }: { row: Tool }) =>
-  [isDirty(row) ? 'row-dirty' : '', canReorderRow(row) ? 'row-personal' : 'row-locked']
+/** 表格行样式：脏行、可拖拽行、分类分隔（每个分类的第一行加一条淡分隔线），并带上工具 id 供拖动校验用 */
+const rowClassName = ({ row, rowIndex }: { row: Tool; rowIndex: number }) => {
+  const prev = rowIndex > 0 ? pagedData.value[rowIndex - 1] : undefined
+  const cateStart = !prev || !sameCatelog(prev, row)
+  return [
+    `tool-row-${row.id}`,
+    isDirty(row) ? 'row-dirty' : '',
+    canReorderRow(row) ? 'row-personal' : 'row-locked',
+    cateStart ? 'row-cate-start' : '',
+  ]
     .filter(Boolean)
     .join(' ')
+}
+
+/** 行元素对应的工具（行 class 里带了 tool-row-<id>，拖动过程中按元素查数据比按下标可靠） */
+const toolOfRow = (el: HTMLElement) => {
+  const match = el.className.match(/(?:^|\s)tool-row-(\d+)(?:\s|$)/)
+  return match ? allTools.value.find((item) => item.id === Number(match[1])) : undefined
+}
 
 /** 行内保存前的校验（分类、描述允许留空，避免历史数据无法保存） */
 const validateRow = (row: Tool) => {
@@ -1080,6 +1141,7 @@ const handleExport = async () => {
 
 onMounted(async () => {
   await auth.load()
-  loadData()
+  // 每次进入都强制刷新：首页拖动过卡片顺序、分类页调整过分类顺序后，这里的顺序要跟着变
+  loadData(true)
 })
 </script>
