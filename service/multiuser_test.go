@@ -53,6 +53,16 @@ func toolIds(tools []types.Tool) []int {
 	return ids
 }
 
+// findToolById 在工具列表里按 id 找工具
+func findToolById(tools []types.Tool, id int) (types.Tool, bool) {
+	for _, tool := range tools {
+		if tool.Id == id {
+			return tool, true
+		}
+	}
+	return types.Tool{}, false
+}
+
 // 多用户隔离：admin 的内容所有人可见，普通用户只能管理自己的数据，首页的个人配置互不影响
 func TestMultiUserIsolation(t *testing.T) {
 	cleanup := setupMultiUserDB(t)
@@ -155,11 +165,36 @@ func TestMultiUserIsolation(t *testing.T) {
 	if sharedTool, _ := GetTool(int(shared)); !sharedTool.ShowInDefault {
 		t.Fatalf("普通用户的设置不应改动共享工具本身的默认值: %+v", sharedTool)
 	}
+	// 管理页的「默认页显示」开关要显示当前用户实际生效的值，否则会和首页默认栏不一致
+	if viewTool, ok := findToolById(GetAdminToolsView(alice), int(shared)); !ok || viewTool.ShowInDefault {
+		t.Fatalf("普通用户的管理页应显示个人配置（不在默认页显示）: %+v", viewTool)
+	}
+	if viewTool, ok := findToolById(GetAdminToolsView(admin), int(shared)); !ok || !viewTool.ShowInDefault {
+		t.Fatalf("管理员的管理页不应受普通用户的个人配置影响: %+v", viewTool)
+	}
 	if err := SetToolShowInDefault(admin, int(shared), false); err != nil {
 		t.Fatalf("管理员设置默认页显示失败: %v", err)
 	}
 	if sharedTool, _ := GetTool(int(shared)); sharedTool.ShowInDefault {
 		t.Fatal("管理员的设置应改动工具自身的默认值")
+	}
+
+	// 管理员残留的个人配置（历史数据）会在设置「默认页显示」时被清掉：管理页与首页始终一致
+	if _, err := database.DB.Exec(`INSERT INTO nav_user_tool (user_id, tool_id, sort, show_in_default) VALUES (?, ?, NULL, 1)
+		ON CONFLICT(user_id, tool_id) DO UPDATE SET show_in_default = 1;`, adminID, int(shared)); err != nil {
+		t.Fatalf("写入管理员个人配置失败: %v", err)
+	}
+	if viewTool, _ := findToolById(GetAdminToolsView(admin), int(shared)); !viewTool.ShowInDefault {
+		t.Fatal("管理员管理页应优先显示个人配置")
+	}
+	if err := SetToolShowInDefault(admin, int(shared), false); err != nil {
+		t.Fatalf("管理员再次设置默认页显示失败: %v", err)
+	}
+	if adminTools, _ := HomeView(admin); len(adminTools) == 0 || adminTools[0].ShowInDefault {
+		t.Fatalf("管理员设置后首页应跟随工具自身的默认值: %+v", adminTools)
+	}
+	if viewTool, _ := findToolById(GetAdminToolsView(admin), int(shared)); viewTool.ShowInDefault {
+		t.Fatal("清理后管理员管理页应与首页一致（不在默认页显示）")
 	}
 
 	// 便签按用户隔离：连管理员也看不到别人的

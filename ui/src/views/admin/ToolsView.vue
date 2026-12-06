@@ -210,7 +210,7 @@
           <span class="column-with-tip">
             默认页显示
             <el-tooltip
-              content="控制卡片是否出现在首页的「默认」分类里。管理员设置的是共享卡片对所有用户的默认值；普通用户设置只对自己生效（不影响其他用户）"
+              content="显示的是你自己首页的实际状态（个人设置优先，和首页右键「从默认页移除」是同一份设置）。管理员改的是共享卡片对所有用户的默认值；普通用户改的只对自己生效"
               placement="top"
             >
               <el-icon><QuestionFilled /></el-icon>

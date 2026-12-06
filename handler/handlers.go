@@ -444,7 +444,8 @@ func GetUploadedImageHandler(c *gin.Context) {
 // 用户信息、API Token；管理员额外拿到全部用户列表
 func GetAdminAllDataHandler(c *gin.Context) {
 	actor := middleware.Actor(c)
-	tools := service.GetAdminTools(actor)
+	// 「默认页显示」用当前用户实际生效的值（个人配置优先），和首页默认栏保持一致
+	tools := service.GetAdminToolsView(actor)
 	catelogs := service.GetAdminCatelogs(actor)
 	data := gin.H{
 		"tools":      tools,

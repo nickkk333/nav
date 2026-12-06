@@ -149,6 +149,20 @@ func GetAdminTools(actor types.Actor) []types.Tool {
 	return applyUserToolOrder(actor, queryTools(where, args...))
 }
 
+// GetAdminToolsView 后台「工具管理」表格展示用：在 GetAdminTools 的基础上把「是否在默认页显示」
+// 换成当前用户实际生效的值（个人配置优先，其次工具自身的值），与首页默认栏一致。
+// 导出备份仍用 GetAdminTools：备份里保留工具自身的默认值，避免把个人设置写进别人的数据里。
+func GetAdminToolsView(actor types.Actor) []types.Tool {
+	tools := GetAdminTools(actor)
+	overrides := loadOverrides(actor.UserID)
+	for i := range tools {
+		if override, ok := overrides[tools[i].Id]; ok && override.showInDefault != nil {
+			tools[i].ShowInDefault = *override.showInDefault
+		}
+	}
+	return tools
+}
+
 // GetTool 按 id 取工具
 func GetTool(id int) (types.Tool, bool) {
 	tools := queryTools(`t.id = ?`, id)
@@ -721,8 +735,21 @@ func SetToolShowInDefault(actor types.Actor, id int, show bool) error {
 		return fmt.Errorf("工具不存在")
 	}
 	if actor.IsAdmin || tool.OwnerId == actor.UserID {
-		_, err := database.DB.Exec(`UPDATE nav_table SET show_in_default = ? WHERE id = ?;`, show, id)
-		return utils.CheckErr(err)
+		tx, err := database.DB.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err = tx.Exec(`UPDATE nav_table SET show_in_default = ? WHERE id = ?;`, show, id); err != nil {
+			return utils.CheckErr(err)
+		}
+		// 管理员自己也可能留着旧的个人配置（例如以前从首页移除过）：一并清掉，
+		// 他这次的设置才能立刻在自己的首页生效，不会出现管理页开关和首页不一致
+		if _, err = tx.Exec(`UPDATE nav_user_tool SET show_in_default = NULL WHERE user_id = ? AND tool_id = ?;`,
+			actor.UserID, id); err != nil {
+			return utils.CheckErr(err)
+		}
+		return tx.Commit()
 	}
 	_, err := database.DB.Exec(`
 		INSERT INTO nav_user_tool (user_id, tool_id, sort, show_in_default) VALUES (?, ?, NULL, ?)
