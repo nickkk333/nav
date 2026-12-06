@@ -3,6 +3,7 @@ package service
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/nickkk333/nav/database"
@@ -72,14 +73,91 @@ func GetAllCatelogs() []types.Catelog {
 }
 
 // GetAdminCatelogs 后台「分类管理」里当前用户能看到的分类：
-// 管理员看到所有用户的分类；普通用户看到共享的（未隐藏的）加上自己的
+// 管理员看到所有用户的分类；普通用户看到共享的（未隐藏的）加上自己的。
+// 顺序按当前用户的个人顺序（共享与自己的分类可以混排），没排过的分类按默认顺序追加在后面。
 func GetAdminCatelogs(actor types.Actor) []types.Catelog {
-	return getVisibleCatelogs(actor, actor.IsAdmin)
+	return applyUserCatelogOrder(actor, getVisibleCatelogs(actor, actor.IsAdmin))
 }
 
-// GetHomeCatelogs 首页的分类标签：共享的（未隐藏的）加上自己的；管理员只有共享的
+// GetHomeCatelogs 首页的分类标签：共享的（未隐藏的）加上自己的；管理员只有共享的。
+// 顺序同样按当前用户的个人顺序。
 func GetHomeCatelogs(actor types.Actor) []types.Catelog {
-	return getVisibleCatelogs(actor, false)
+	return applyUserCatelogOrder(actor, getVisibleCatelogs(actor, false))
+}
+
+// userCatelogSorts 当前用户的分类个人顺序：分类 id -> 排序值
+func userCatelogSorts(userID int) map[int]int {
+	rows, err := database.DB.Query(`SELECT catelog_id, sort FROM nav_user_catelog WHERE user_id = ?;`, userID)
+	if err != nil {
+		utils.CheckErr(err)
+		return map[int]int{}
+	}
+	defer rows.Close()
+	sorts := make(map[int]int)
+	for rows.Next() {
+		var id, value int
+		if err := rows.Scan(&id, &value); err != nil {
+			continue
+		}
+		sorts[id] = value
+	}
+	return sorts
+}
+
+// applyUserCatelogOrder 把列表排成当前用户的个人顺序：
+// 设置过个人顺序的分类按 1..n 排在前面，其余（新加的分类、他人的分类）保持默认顺序追加在后面。
+// 用户还没拖动过时直接返回默认顺序，避免现有用户的首页顺序发生变化。
+func applyUserCatelogOrder(actor types.Actor, list []types.Catelog) []types.Catelog {
+	sorts := userCatelogSorts(actor.UserID)
+	if len(sorts) == 0 {
+		return list
+	}
+	personal := make([]types.Catelog, 0, len(list))
+	rest := make([]types.Catelog, 0, len(list))
+	for _, cate := range list {
+		if value, ok := sorts[cate.Id]; ok {
+			cate.UserSort = value
+			personal = append(personal, cate)
+			continue
+		}
+		rest = append(rest, cate)
+	}
+	sort.SliceStable(personal, func(i, j int) bool {
+		if personal[i].UserSort != personal[j].UserSort {
+			return personal[i].UserSort < personal[j].UserSort
+		}
+		return personal[i].Id < personal[j].Id
+	})
+	return append(personal, rest...)
+}
+
+// UpdateUserCatelogsSort 保存当前用户拖动后的分类顺序：只写入 nav_user_catelog，
+// 不影响其他用户；共享分类与自己分类之外的记录会被忽略。
+func UpdateUserCatelogsSort(actor types.Actor, updates []types.UpdateCatelogsSortDto) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	tx, err := database.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 共享分类（管理员维护）和自己的分类都可以排进个人顺序，别人的分类忽略
+	stmt, err := tx.Prepare(`
+		INSERT INTO nav_user_catelog (user_id, catelog_id, sort)
+		SELECT ?, c.id, ? FROM nav_catelog c WHERE c.id = ? AND (c.owner_id = 0 OR c.owner_id = ?)
+		ON CONFLICT(user_id, catelog_id) DO UPDATE SET sort = excluded.sort;
+		`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, update := range updates {
+		if _, err = stmt.Exec(actor.UserID, update.Sort, update.Id, actor.UserID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func getVisibleCatelogs(actor types.Actor, includeAll bool) []types.Catelog {
@@ -221,6 +299,12 @@ func AddCatelog(actor types.Actor, data types.AddCatelogDto) error {
 	if err = renumberRows(tx, `UPDATE nav_catelog SET sort = ? WHERE id = ?;`, ordered); err != nil {
 		return err
 	}
+	// 新增时排序为 0（排到最前）：同时把创建者的个人顺序整体后移，让新分类在他的列表里真正排第一
+	if data.Sort == 0 {
+		if err = pinUserCatelogFirst(tx, actor.UserID, int(id)); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -262,6 +346,10 @@ func DeleteCatelog(actor types.Actor, id int) error {
 			return err
 		}
 	}
+	// 所有用户对这个分类的个人顺序一并清理
+	if _, err = tx.Exec(`DELETE FROM nav_user_catelog WHERE catelog_id = ?;`, id); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(`DELETE FROM nav_catelog WHERE id = ?;`, id); err != nil {
 		return err
 	}
@@ -290,6 +378,21 @@ func placeholders(n int) string {
 		return "NULL"
 	}
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+// pinUserCatelogFirst 把新分类排到当前用户个人顺序的最前面：其余个人顺序整体后移一位
+func pinUserCatelogFirst(tx *sql.Tx, userID, catelogID int) error {
+	if _, err := tx.Exec(`UPDATE nav_user_catelog SET sort = sort + 1 WHERE user_id = ?;`, userID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`
+		INSERT INTO nav_user_catelog (user_id, catelog_id, sort)
+		SELECT ?, ?, 1 WHERE EXISTS (
+			SELECT 1 FROM nav_catelog c WHERE c.id = ? AND (c.owner_id = 0 OR c.owner_id = ?)
+		)
+		ON CONFLICT(user_id, catelog_id) DO UPDATE SET sort = 1;
+		`, userID, catelogID, catelogID, userID)
+	return err
 }
 
 // renumberCatelogs 按当前顺序把某个归属下所有分类的排序值重排成从 1 开始依次递增

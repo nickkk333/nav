@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -854,6 +853,31 @@ func UpdateToolsSortHandler(c *gin.Context) {
 	})
 }
 
+// UpdateUserCatelogsSortHandler 分类管理页拖动排序：只保存到当前用户的个人顺序，不影响其他人
+func UpdateUserCatelogsSortHandler(c *gin.Context) {
+	var updates []types.UpdateCatelogsSortDto
+	if err := c.ShouldBindJSON(&updates); err != nil {
+		utils.CheckErr(err)
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success":      false,
+			"errorMessage": err.Error(),
+		})
+		return
+	}
+	if err := service.UpdateUserCatelogsSort(middleware.Actor(c), updates); err != nil {
+		utils.CheckErr(err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success":      false,
+			"errorMessage": err.Error(),
+		})
+		return
+	}
+	c.JSON(200, gin.H{
+		"success": true,
+		"message": "更新排序成功",
+	})
+}
+
 // UpdateUserToolsSortHandler 首页拖动排序：只保存到当前用户的个人配置，不影响其他人
 func UpdateUserToolsSortHandler(c *gin.Context) {
 	var updates []types.UpdateUserToolsSortDto
@@ -866,6 +890,31 @@ func UpdateUserToolsSortHandler(c *gin.Context) {
 		return
 	}
 	if err := service.UpdateUserToolsSort(middleware.Actor(c), updates); err != nil {
+		utils.CheckErr(err)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success":      false,
+			"errorMessage": err.Error(),
+		})
+		return
+	}
+	c.JSON(200, gin.H{
+		"success": true,
+		"message": "更新排序成功",
+	})
+}
+
+// UpdateUserSearchEnginesSortHandler 搜索引擎管理页拖动排序：只保存到当前用户的个人顺序，不影响其他人
+func UpdateUserSearchEnginesSortHandler(c *gin.Context) {
+	var updates []types.UpdateUserSearchEnginesSortDto
+	if err := c.ShouldBindJSON(&updates); err != nil {
+		utils.CheckErr(err)
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success":      false,
+			"errorMessage": err.Error(),
+		})
+		return
+	}
+	if err := service.UpdateUserSearchEnginesSort(middleware.Actor(c), updates); err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success":      false,
@@ -936,10 +985,8 @@ func GetDefaultSearchEngineHandler(c *gin.Context) {
 	ignoreEnabled := c.Query("ignoreEnabled") == "1"
 	engines := service.GetUsableSearchEngines(actor)
 	setting := service.GetSetting(actor.UserID)
-	// 按 sort 排序，保证「第一个」稳定
-	all := make([]types.SearchEngine, len(engines))
-	copy(all, engines)
-	sort.SliceStable(all, func(i, j int) bool { return all[i].Sort < all[j].Sort })
+	// service 已按当前用户的个人顺序返回，「第一个」即个人顺序里的第一个
+	all := engines
 	enabled := make([]types.SearchEngine, 0, len(all))
 	for _, e := range all {
 		if e.Enabled {

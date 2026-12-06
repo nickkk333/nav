@@ -179,6 +179,18 @@ export const fetchUpdateUserToolsSort = async (updates: { id: number; sort: numb
   return data
 }
 
+/** 分类管理页拖动排序：只保存当前用户的个人顺序（共享与自己的分类可混排），不影响其他人 */
+export const fetchUpdateUserCatelogsSort = async (updates: { id: number; sort: number }[]): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>('/user/catelogs/sort', updates)
+  return data
+}
+
+/** 搜索引擎管理页拖动排序：只保存当前用户的个人顺序（共享与自己的引擎可混排），不影响其他人 */
+export const fetchUpdateUserSearchEnginesSort = async (updates: { id: number; sort: number }[]): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>('/user/searchEngines/sort', updates)
+  return data
+}
+
 /** 设置卡片「是否在默认页显示」（管理员改全局默认值，普通用户只改自己的） */
 export const fetchSetToolShowInDefault = async (id: number, showInDefault: boolean): Promise<ApiResult> => {
   const { data } = await http.put<ApiResult>(`/user/tool/${id}/showInDefault`, { showInDefault })

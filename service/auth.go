@@ -226,7 +226,7 @@ func DeleteUser(id int) error {
 			return err
 		}
 	}
-	for _, table := range []string{"nav_setting", "nav_site_config", "nav_memo", "nav_memo_version", "nav_user_tool"} {
+	for _, table := range []string{"nav_setting", "nav_site_config", "nav_memo", "nav_memo_version", "nav_user_tool", "nav_user_catelog", "nav_user_search_engine"} {
 		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE user_id = ?;`, id); err != nil {
 			return err
 		}

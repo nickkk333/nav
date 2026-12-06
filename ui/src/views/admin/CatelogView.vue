@@ -29,15 +29,18 @@
         <template #header>
           <span class="column-with-tip">
             排序
-            <el-tooltip content="拖动左侧手柄排序，序号从 1 开始依次递增" placement="top">
+            <el-tooltip
+              content="拖动只改你自己的顺序：共享分类和自己的分类可以混排，不影响其他用户"
+              placement="top"
+            >
               <el-icon><QuestionFilled /></el-icon>
             </el-tooltip>
           </span>
         </template>
         <template #default="{ row }">
           <div class="sort-cell">
-            <el-icon class="drag-handle"><Rank /></el-icon>
-            <span class="sort-value">{{ row.sort ?? 0 }}</span>
+            <el-icon v-if="canReorderRow(row)" class="drag-handle"><Rank /></el-icon>
+            <span class="sort-value">{{ row.userSort || row.sort }}</span>
           </div>
         </template>
       </el-table-column>
@@ -128,7 +131,7 @@ import {
   fetchAddCateLog,
   fetchDeleteCatelog,
   fetchUpdateCateLog,
-  fetchUpdateCatelogsSort,
+  fetchUpdateUserCatelogsSort,
   showApiError,
   showApiWarning,
 } from '../../api'
@@ -172,13 +175,37 @@ const adminStore = useAdminStore()
 const isMobile = useIsMobile()
 const loading = computed(() => adminStore.loading)
 const catelogs = computed<Catelog[]>(() => adminStore.store.catelogs ?? [])
-/** 表格数据：按排序值升序，拖动后立即按新顺序渲染 */
+/**
+ * 表格数据：设置了个人顺序的分类按 1..n 排在前面，其余（新加的分类、管理员视角下其他用户的分类）
+ * 按后端默认顺序追加在后面。与后端 applyUserCatelogOrder 的规则一致。
+ */
+const hasUserSort = (row: Catelog) => (row.userSort ?? 0) > 0
 const sortedCatelogs = computed<Catelog[]>(() =>
-  [...catelogs.value].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
+  [...catelogs.value].sort((a, b) => {
+    const rankA = hasUserSort(a) ? 0 : 1
+    const rankB = hasUserSort(b) ? 0 : 1
+    if (rankA !== rankB) {
+      return rankA - rankB
+    }
+    if (rankA === 0 && a.userSort !== b.userSort) {
+      return (a.userSort ?? 0) - (b.userSort ?? 0)
+    }
+    // 其余保持后端默认顺序：共享分类在前，之后按归属用户、排序值
+    return (
+      (a.ownerId === 0 ? 0 : 1) - (b.ownerId === 0 ? 0 : 1) ||
+      a.ownerId - b.ownerId ||
+      (a.sort ?? 0) - (b.sort ?? 0) ||
+      a.id - b.id
+    )
+  })
 )
 
 /** 某一行是否可编辑 / 删除：管理员可以管理全部，普通用户只能管理自己的 */
 const canEditRow = (row: Catelog) => auth.canManage(row.ownerId)
+
+/** 某一行是否可以排进个人顺序：共享分类 + 自己的分类（重命名/删除仍按 canEditRow 限制） */
+const canReorderRow = (row: Catelog) =>
+  row.ownerId === 0 || row.ownerId === auth.user?.id
 
 const tableRef = ref<any>()
 const addFormRef = ref<FormInstance>()
@@ -206,18 +233,20 @@ const reload = async () => {
 
 // ==================== 拖拽排序 ====================
 
-/** 按给定顺序把排序值重写成「从 1 开始依次递增」，返回给接口的数据 */
+/**
+ * 把个人顺序重写成 1..n：共享分类和当前用户自己的分类都可以参与混排，
+ * 管理员视角下其他人的分类不在个人顺序里，保持默认顺序追加在后面。
+ */
 const buildSortUpdates = (list: Catelog[]) => {
   const updates: { id: number; sort: number }[] = []
-  list.forEach((item, index) => {
-    const sort = index + 1
-    item.sort = sort
-    // 同步快照里的排序值，避免排序后被标成「未保存」
-    const snapshot = snapshotMap[item.id]
-    if (snapshot) {
-      snapshot.sort = sort
+  let index = 0
+  list.forEach((item) => {
+    if (!canReorderRow(item)) {
+      return
     }
-    updates.push({ id: item.id, sort })
+    index += 1
+    item.userSort = index
+    updates.push({ id: item.id, sort: index })
   })
   return updates
 }
@@ -229,12 +258,17 @@ const persistSort = async (movedId: number, targetId: number) => {
   if (from < 0 || to < 0) {
     return
   }
-  const [moved] = list.splice(from, 1)
+  const moved = list[from]
+  // 只能拖动共享分类和自己的分类（其他人的分类不在当前用户的个人顺序里，只作为落点）
+  if (!canReorderRow(moved)) {
+    return
+  }
+  list.splice(from, 1)
   list.splice(to, 0, moved)
-  // 先写回本地，表格立即按新顺序刷新；排序值从 1 开始依次递增
+  // 先写回本地，表格立即按新顺序刷新；保存的是当前用户的个人顺序，不影响其他人
   const updates = buildSortUpdates(list)
   try {
-    await fetchUpdateCatelogsSort(updates)
+    await fetchUpdateUserCatelogsSort(updates)
     ElMessage({ message: '排序已更新', type: 'success', grouping: true, duration: 1200 })
   } catch (error) {
     showApiError(error, '排序更新失败')
@@ -245,6 +279,7 @@ const persistSort = async (movedId: number, targetId: number) => {
 useTableSortable({
   tableRef,
   rows: sortedCatelogs,
+  draggable: '.row-personal',
   onEnd: (oldIndex, newIndex) => {
     const moved = sortedCatelogs.value[oldIndex]
     const target = sortedCatelogs.value[newIndex]
@@ -291,7 +326,10 @@ const isDirty = (row: Catelog) => {
 
 const isSaving = (row: Catelog) => savingMap[row.id] === true
 
-const rowClassName = ({ row }: { row: Catelog }) => (isDirty(row) ? 'row-dirty' : '')
+const rowClassName = ({ row }: { row: Catelog }) =>
+  [isDirty(row) ? 'row-dirty' : '', canReorderRow(row) ? 'row-personal' : 'row-locked']
+    .filter(Boolean)
+    .join(' ')
 
 /** 行内保存前的校验 */
 const validateRow = (row: Catelog) => {

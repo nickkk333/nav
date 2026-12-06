@@ -243,6 +243,10 @@ func mergeCatelogInto(tx *sql.Tx, keepId, dropId int) error {
 	if _, err := tx.Exec(`UPDATE nav_table SET catelog_id = ?, catelog = ? WHERE catelog_id = ?;`, keepId, keepName, dropId); err != nil {
 		return err
 	}
+	// 被合并掉的分类不再有工具，清理所有用户对它的个人顺序
+	if _, err := tx.Exec(`DELETE FROM nav_user_catelog WHERE catelog_id = ?;`, dropId); err != nil {
+		return err
+	}
 	_, err := tx.Exec(`DELETE FROM nav_catelog WHERE id = ?;`, dropId)
 	return err
 }

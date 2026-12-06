@@ -39,6 +39,12 @@ type UpdateUserToolsSortDto struct {
 	Sort int `json:"sort"`
 }
 
+// UpdateUserSearchEnginesSortDto 搜索引擎个人排序：只保存到当前用户的覆盖表，不影响其他人看到的顺序
+type UpdateUserSearchEnginesSortDto struct {
+	Id   int `json:"id"`
+	Sort int `json:"sort"`
+}
+
 type LoginDto struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`

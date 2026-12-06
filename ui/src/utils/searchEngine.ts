@@ -69,9 +69,9 @@ export const generateSearchEngineCards = async (searchString: string): Promise<T
   }
   try {
     const engines = await getEnabledSearchEngines()
+    // 接口已按当前用户的个人顺序返回（共享与自己的引擎可混排），这里保持原顺序
     return engines
       .filter((engine) => engine.enabled)
-      .sort((a, b) => a.sort - b.sort)
       .map((engine) => ({
         id: 8800880000 + engine.id, // 使用特定 ID 前缀避免与工具冲突
         name: `使用 ${engine.name} 搜索`,

@@ -126,6 +126,9 @@ func TestMultiUserIsolation(t *testing.T) {
 	}
 
 	// 普通用户不能删除、修改 admin 共享的卡片，只能删除自己添加的
+	if err := UpdateUserCatelogsSort(alice, []types.UpdateCatelogsSortDto{{Id: catelogs[0].Id, Sort: 1}}); err != nil {
+		t.Fatalf("保存分类个人排序失败: %v", err)
+	}
 	if err := DeleteTool(alice, int(shared)); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("普通用户删除共享工具应被拒绝，实际 %v", err)
 	}
@@ -212,6 +215,13 @@ func TestMultiUserIsolation(t *testing.T) {
 	if _, ok := getCatelogWhere(`name = ?`, "我的分类"); ok {
 		t.Fatal("删除用户后其私有分类应一并删除")
 	}
+	var personalCount int
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_user_catelog WHERE user_id = ?;`, user.Id).Scan(&personalCount); err != nil {
+		t.Fatal(err)
+	}
+	if personalCount != 0 {
+		t.Fatalf("删除用户后其分类个人顺序应一并清理，实际剩 %d 条", personalCount)
+	}
 	if _, err := os.Stat(UserRoot(user.Id)); !os.IsNotExist(err) {
 		t.Fatal("删除用户后其数据目录应一并删除")
 	}
@@ -255,6 +265,351 @@ func TestUserToolsSortIsPersonal(t *testing.T) {
 	// 不是自己可见的卡片不会写入个人配置（这里用管理员之外的不可见 id 验证不报错）
 	if err := UpdateUserToolsSort(bob, []types.UpdateUserToolsSortDto{{Id: 999999, Sort: 1}}); err != nil {
 		t.Fatalf("忽略不可见卡片时不应报错: %v", err)
+	}
+}
+
+// 分类个人排序：共享分类和自己的分类可以混排，只影响自己，其他用户仍是默认顺序
+func TestUserCatelogsSortIsPersonal(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminID := database.AdminID()
+	admin := types.Actor{UserID: adminID, IsAdmin: true}
+	user, err := CreateUser("dave")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dave := types.Actor{UserID: user.Id}
+
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享甲", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享乙", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddCatelog(dave, types.AddCatelogDto{Name: "我的丙", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	sharedA, _ := getCatelogWhere(`name = ? AND owner_id = 0`, "共享甲")
+	sharedB, _ := getCatelogWhere(`name = ? AND owner_id = 0`, "共享乙")
+	mine, _ := getCatelogWhere(`name = ? AND owner_id = ?`, "我的丙", user.Id)
+
+	// 没拖动过时保持默认顺序（共享在前、自己的在后），不会出现个人排序值
+	before := GetAdminCatelogs(dave)
+	if len(before) != 3 || before[0].Id != sharedA.Id || before[1].Id != sharedB.Id || before[2].Id != mine.Id {
+		t.Fatalf("未设置个人顺序时应保持默认顺序，实际 %+v", before)
+	}
+	for _, cate := range before {
+		if cate.UserSort != 0 {
+			t.Fatalf("未设置个人顺序时 userSort 应为 0，实际 %+v", cate)
+		}
+	}
+
+	// dave 把共享乙拖到最前、自己的分类排中间、共享甲最后（共享与自己的分类混排）
+	if err := UpdateUserCatelogsSort(dave, []types.UpdateCatelogsSortDto{
+		{Id: sharedB.Id, Sort: 1},
+		{Id: mine.Id, Sort: 2},
+		{Id: sharedA.Id, Sort: 3},
+	}); err != nil {
+		t.Fatalf("保存分类个人排序失败: %v", err)
+	}
+	catelogs := GetAdminCatelogs(dave)
+	if len(catelogs) != 3 || catelogs[0].Id != sharedB.Id || catelogs[1].Id != mine.Id || catelogs[2].Id != sharedA.Id {
+		t.Fatalf("分类管理应按个人顺序混排，实际 %+v", catelogs)
+	}
+	for i, cate := range catelogs {
+		if cate.UserSort != i+1 {
+			t.Fatalf("个人排序值应为 1..n，实际 %+v", catelogs)
+		}
+	}
+	if _, homeCatelogs := HomeView(dave); len(homeCatelogs) != 3 || homeCatelogs[0].Id != sharedB.Id {
+		t.Fatalf("首页分类标签也应按个人顺序，实际 %+v", homeCatelogs)
+	}
+	// 其他用户（管理员）看到的分类顺序不受影响
+	adminCatelogs := GetAdminCatelogs(admin)
+	if adminCatelogs[0].Id != sharedA.Id || adminCatelogs[1].Id != sharedB.Id || adminCatelogs[2].Id != mine.Id {
+		t.Fatalf("dave 的个人顺序不应影响管理员看到的顺序，实际 %+v", adminCatelogs)
+	}
+
+	// 删除自己的分类后，个人顺序记录一并清理
+	if err := DeleteCatelog(dave, mine.Id); err != nil {
+		t.Fatalf("删除自己的分类失败: %v", err)
+	}
+	var count int
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_user_catelog WHERE catelog_id = ?;`, mine.Id).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("删除分类后应清理它的个人顺序记录，实际剩 %d 条", count)
+	}
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_user_catelog WHERE user_id = ?;`, user.Id).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("共享分类的个人顺序记录应保留，实际 %d 条", count)
+	}
+}
+
+// 工具个人排序：共享工具和自己的工具可以混排，只影响自己；删除工具后个人配置清理
+func TestUserToolsSortMixesSharedAndOwn(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminID := database.AdminID()
+	admin := types.Actor{UserID: adminID, IsAdmin: true}
+	user, err := CreateUser("erin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	erin := types.Actor{UserID: user.Id}
+
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	sharedIDs := make([]int, 0, 2)
+	for _, name := range []string{"共享一", "共享二"} {
+		id, err := AddTool(admin, types.AddToolDto{Name: name, Url: "https://s.example.com", Catelog: "共享", Sort: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sharedIDs = append(sharedIDs, int(id))
+	}
+	if err := AddCatelog(erin, types.AddCatelogDto{Name: "私有", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := AddTool(erin, types.AddToolDto{Name: "私有卡片", Url: "https://p.example.com", Catelog: "私有", Sort: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mineID := int(mine)
+
+	// 没拖动过时保持默认顺序
+	before := GetAdminTools(erin)
+	if len(before) != 3 || before[0].Id != sharedIDs[0] || before[1].Id != sharedIDs[1] || before[2].Id != mineID {
+		t.Fatalf("未设置个人顺序时应保持默认顺序，实际 %v", toolIds(before))
+	}
+
+	// erin 把私有卡片、共享二、共享一依次混排
+	if err := UpdateUserToolsSort(erin, []types.UpdateUserToolsSortDto{
+		{Id: mineID, Sort: 1},
+		{Id: sharedIDs[1], Sort: 2},
+		{Id: sharedIDs[0], Sort: 3},
+	}); err != nil {
+		t.Fatalf("保存工具个人排序失败: %v", err)
+	}
+	tools := GetAdminTools(erin)
+	if got := toolIds(tools); len(got) != 3 || got[0] != mineID || got[1] != sharedIDs[1] || got[2] != sharedIDs[0] {
+		t.Fatalf("工具管理应按个人顺序混排共享与自己的工具，实际 %v", got)
+	}
+	for i, tool := range tools {
+		if tool.UserSort != i+1 {
+			t.Fatalf("个人排序值应为 1..n，实际 %+v", tools)
+		}
+	}
+	if homeTools, _ := HomeView(erin); len(homeTools) != 3 || homeTools[0].Id != mineID || homeTools[1].Id != sharedIDs[1] {
+		t.Fatalf("首页卡片也应按个人顺序，实际 %v", toolIds(homeTools))
+	}
+	// 管理员看到的默认顺序不受影响
+	if got := toolIds(GetAdminTools(admin)); len(got) != 3 || got[0] != sharedIDs[0] || got[1] != sharedIDs[1] || got[2] != mineID {
+		t.Fatalf("erin 的个人顺序不应影响管理员看到的顺序，实际 %v", got)
+	}
+
+	// 删除工具后个人配置一并清理
+	if err := DeleteTool(erin, mineID); err != nil {
+		t.Fatalf("删除自己的工具失败: %v", err)
+	}
+	var count int
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_user_tool WHERE tool_id = ?;`, mineID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("删除工具后应清理它的个人配置，实际剩 %d 条", count)
+	}
+}
+
+// 搜索引擎个人排序：共享引擎和自己的引擎可以混排，只影响自己；删除引擎后个人配置清理
+func TestUserSearchEnginesSortIsPersonal(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminID := database.AdminID()
+	admin := types.Actor{UserID: adminID, IsAdmin: true}
+	addEngine := func(actor types.Actor, name string) int {
+		t.Helper()
+		id, err := AddSearchEngine(actor, types.SearchEngine{
+			Name: name, BaseUrl: "https://" + name + ".example.com/s", QueryParam: "q", Enabled: true, Sort: -1,
+		})
+		if err != nil {
+			t.Fatalf("添加搜索引擎 %s 失败: %v", name, err)
+		}
+		return int(id)
+	}
+	sharedA := addEngine(admin, "共享一")
+	sharedB := addEngine(admin, "共享二")
+
+	user, err := CreateUser("frank")
+	if err != nil {
+		t.Fatal(err)
+	}
+	frank := types.Actor{UserID: user.Id}
+	privateC := addEngine(frank, "私有三")
+
+	// 没拖动过时保持默认顺序（共享在前、自己的在后）
+	before := GetAdminSearchEngines(frank)
+	lastThree := before[len(before)-3:]
+	if len(lastThree) != 3 || lastThree[0].Id != sharedA || lastThree[1].Id != sharedB || lastThree[2].Id != privateC {
+		t.Fatalf("搜索引擎默认顺序不对，实际 %+v", lastThree)
+	}
+	for _, engine := range before {
+		if engine.UserSort != 0 {
+			t.Fatalf("未设置个人顺序时 userSort 应为 0，实际 %+v", before)
+		}
+	}
+
+	// frank 把共享二拖到最前、自己的引擎排中间、共享一最后（共享与自己的引擎混排）
+	if err := UpdateUserSearchEnginesSort(frank, []types.UpdateUserSearchEnginesSortDto{
+		{Id: sharedB, Sort: 1},
+		{Id: privateC, Sort: 2},
+		{Id: sharedA, Sort: 3},
+	}); err != nil {
+		t.Fatalf("保存搜索引擎个人排序失败: %v", err)
+	}
+	frankEngines := GetAdminSearchEngines(frank)
+	if len(frankEngines) != len(before) {
+		t.Fatalf("搜索引擎数量不应变化: %d -> %d", len(before), len(frankEngines))
+	}
+	if frankEngines[0].Id != sharedB || frankEngines[1].Id != privateC || frankEngines[2].Id != sharedA {
+		t.Fatalf("搜索引擎管理应按个人顺序混排，实际 %+v", frankEngines)
+	}
+	for i := 0; i < 3; i++ {
+		if frankEngines[i].UserSort != i+1 {
+			t.Fatalf("个人排序值应为 1..n，实际 %+v", frankEngines)
+		}
+	}
+	enabled := GetEnabledSearchEngines(frank)
+	if len(enabled) != len(frankEngines) || enabled[0].Id != sharedB || enabled[1].Id != privateC {
+		t.Fatalf("首页搜索卡片也应按个人顺序，实际 %+v", enabled)
+	}
+	// 默认搜索引擎解析取「第一个启用的」，也应跟随个人顺序
+	if usable := GetUsableSearchEngines(frank); len(usable) == 0 || usable[0].Id != sharedB {
+		t.Fatalf("默认搜索引擎应取个人顺序的第一个，实际 %+v", usable)
+	}
+	// 管理员看到的顺序不受影响
+	adminEngines := GetAdminSearchEngines(admin)
+	if adminEngines[0].UserSort != 0 || adminEngines[len(adminEngines)-1].UserSort != 0 {
+		t.Fatalf("frank 的个人顺序不应写到管理员名下，实际 %+v", adminEngines)
+	}
+	order := map[int]int{}
+	for i, engine := range adminEngines {
+		order[engine.Id] = i
+	}
+	if !(order[sharedA] < order[sharedB] && order[sharedB] < order[privateC]) {
+		t.Fatalf("frank 的个人顺序不应改变管理员的默认顺序，实际 %+v", adminEngines)
+	}
+
+	// 删除引擎后个人配置一并清理
+	if err := DeleteSearchEngine(frank, privateC); err != nil {
+		t.Fatalf("删除自己的引擎失败: %v", err)
+	}
+	var count int
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_user_search_engine WHERE search_engine_id = ?;`, privateC).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("删除引擎后应清理它的个人配置，实际剩 %d 条", count)
+	}
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_user_search_engine WHERE user_id = ?;`, user.Id).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("共享引擎的个人顺序记录应保留，实际 %d 条", count)
+	}
+}
+
+// 新增工具 / 分类 / 搜索引擎时：排序 -1 排到最后，0 排到最前（即使当前用户已有个人顺序）
+func TestAddWithSortZeroFirstAndMinusOneLast(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminID := database.AdminID()
+	admin := types.Actor{UserID: adminID, IsAdmin: true}
+	user, err := CreateUser("gina")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gina := types.Actor{UserID: user.Id}
+
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享分类", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	sharedCate, _ := getCatelogWhere(`name = ? AND owner_id = 0`, "共享分类")
+	sharedToolID, err := AddTool(admin, types.AddToolDto{Name: "共享工具", Url: "https://shared.example.com", Catelog: "共享分类", Sort: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedEngineID, err := AddSearchEngine(admin, types.SearchEngine{
+		Name: "共享引擎", BaseUrl: "https://shared-engine.example.com/s", QueryParam: "q", Enabled: true, Sort: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 先给共享条目设置个人顺序，模拟用户已经拖动过
+	if err := UpdateUserCatelogsSort(gina, []types.UpdateCatelogsSortDto{{Id: sharedCate.Id, Sort: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateUserToolsSort(gina, []types.UpdateUserToolsSortDto{{Id: int(sharedToolID), Sort: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateUserSearchEnginesSort(gina, []types.UpdateUserSearchEnginesSortDto{{Id: int(sharedEngineID), Sort: 1}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 分类
+	if err := AddCatelog(gina, types.AddCatelogDto{Name: "最前分类", Sort: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddCatelog(gina, types.AddCatelogDto{Name: "最后分类", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	cateNames := make([]string, 0)
+	for _, cate := range GetAdminCatelogs(gina) {
+		cateNames = append(cateNames, cate.Name)
+	}
+	if cateNames[0] != "最前分类" || cateNames[len(cateNames)-1] != "最后分类" {
+		t.Fatalf("分类排序应 0 排最前、-1 排最后，实际 %v", cateNames)
+	}
+
+	// 工具
+	if _, err := AddTool(gina, types.AddToolDto{Name: "中间工具", Url: "https://mid.example.com", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddTool(gina, types.AddToolDto{Name: "最前工具", Url: "https://first.example.com", Sort: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddTool(gina, types.AddToolDto{Name: "最后工具", Url: "https://last.example.com", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	ginaTools := GetAdminTools(gina)
+	if ginaTools[0].Name != "最前工具" || ginaTools[len(ginaTools)-1].Name != "最后工具" {
+		t.Fatalf("工具排序应 0 排最前、-1 排最后，实际 %+v", ginaTools)
+	}
+
+	// 搜索引擎
+	addEngine := func(name string, sortValue int) {
+		t.Helper()
+		if _, err := AddSearchEngine(gina, types.SearchEngine{
+			Name: name, BaseUrl: "https://" + name + ".example.com/s", QueryParam: "q", Enabled: true, Sort: sortValue,
+		}); err != nil {
+			t.Fatalf("添加搜索引擎 %s 失败: %v", name, err)
+		}
+	}
+	addEngine("中间引擎", -1)
+	addEngine("最前引擎", 0)
+	addEngine("最后引擎", -1)
+	ginaEngines := GetAdminSearchEngines(gina)
+	if ginaEngines[0].Name != "最前引擎" || ginaEngines[len(ginaEngines)-1].Name != "最后引擎" {
+		t.Fatalf("搜索引擎排序应 0 排最前、-1 排最后，实际 %+v", ginaEngines)
 	}
 }
 

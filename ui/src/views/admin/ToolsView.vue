@@ -64,15 +64,18 @@
         <template #header>
           <span class="column-with-tip">
             排序
-            <el-tooltip content="拖动左侧手柄排序，序号从 1 开始依次递增" placement="top">
+            <el-tooltip
+              content="拖动只改你自己的顺序：共享工具和自己的工具可以混排，不影响其他用户"
+              placement="top"
+            >
               <el-icon><QuestionFilled /></el-icon>
             </el-tooltip>
           </span>
         </template>
         <template #default="{ row }">
           <div class="sort-cell">
-            <el-icon class="drag-handle"><Rank /></el-icon>
-            <span class="sort-value">{{ row.sort ?? 0 }}</span>
+            <el-icon v-if="canReorderRow(row)" class="drag-handle"><Rank /></el-icon>
+            <span class="sort-value">{{ row.userSort || row.sort }}</span>
           </div>
         </template>
       </el-table-column>
@@ -356,7 +359,7 @@ import {
   fetchImportAll,
   fetchSetToolShowInDefault,
   fetchUpdateTool,
-  fetchUpdateToolsSort,
+  fetchUpdateUserToolsSort,
   fetchUploadToolLogo,
   showApiError,
   showApiWarning,
@@ -451,6 +454,12 @@ const otherUsers = computed(() => (store.value.users ?? []).filter((u) => u.id !
 /** 某一行是否可编辑 / 删除：管理员可以管理全部，普通用户只能管理自己的（共享内容是只读的） */
 const canEditRow = (row: Tool) => auth.canManage(row.ownerId)
 
+/** 某一行是否可以排进个人顺序：共享工具 + 自己的工具（管理员的表格里其他人的工具保持默认顺序） */
+const canReorderRow = (row: Tool) => row.ownerId === 0 || row.ownerId === auth.user?.id
+
+/** 是否已经设置过个人顺序 */
+const hasUserSort = (row: Tool) => (row.userSort ?? 0) > 0
+
 /** 手机布局：操作列不再固定到右侧（固定列会遮住窄屏里本就不多的内容） */
 const isMobile = useIsMobile()
 
@@ -516,7 +525,23 @@ const toolRules: FormRules = {
   ],
 }
 
-const sortedTools = computed(() => [...allTools.value].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0)))
+/**
+ * 表格数据：设置了个人顺序的工具按 1..n 排在前面，其余（新加的工具、管理员视角下其他用户的工具）
+ * 按后端默认顺序追加在后面。与后端 applyUserToolOrder 的规则一致。
+ */
+const sortedTools = computed(() =>
+  [...allTools.value].sort((a, b) => {
+    const rankA = hasUserSort(a) ? 0 : 1
+    const rankB = hasUserSort(b) ? 0 : 1
+    if (rankA !== rankB) {
+      return rankA - rankB
+    }
+    if (rankA === 0 && a.userSort !== b.userSort) {
+      return (a.userSort ?? 0) - (b.userSort ?? 0)
+    }
+    return (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id
+  })
+)
 
 const filteredTools = computed(() =>
   // 订阅拼音分包就绪状态：分包加载完自动重算，补上拼音匹配结果（见 utils/match.ts）
@@ -555,18 +580,20 @@ const reload = () => loadData(true)
 
 // ==================== 拖拽排序 ====================
 
-/** 按给定顺序把排序值重写成「从 1 开始依次递增」，并同步本地快照（返回给接口的数据） */
+/**
+ * 把个人顺序重写成 1..n：共享工具和当前用户自己的工具都可以参与混排，
+ * 管理员视角下其他人的工具不在个人顺序里，保持默认顺序追加在后面。
+ */
 const buildSortUpdates = (list: Tool[]) => {
   const updates: { id: number; sort: number }[] = []
-  list.forEach((item, index) => {
-    const sort = index + 1
-    item.sort = sort
-    // 同步快照里的排序值，避免排序后被标成「未保存」
-    const snapshot = snapshotMap[item.id]
-    if (snapshot) {
-      snapshot.sort = sort
+  let index = 0
+  list.forEach((item) => {
+    if (!canReorderRow(item)) {
+      return
     }
-    updates.push({ id: item.id, sort })
+    index += 1
+    item.userSort = index
+    updates.push({ id: item.id, sort: index })
   })
   return updates
 }
@@ -578,12 +605,17 @@ const persistSort = async (movedId: number, targetId: number) => {
   if (from < 0 || to < 0) {
     return
   }
-  const [moved] = list.splice(from, 1)
+  const moved = list[from]
+  // 只能拖动共享工具和自己的工具（其他人的工具不在当前用户的个人顺序里）
+  if (!canReorderRow(moved)) {
+    return
+  }
+  list.splice(from, 1)
   list.splice(to, 0, moved)
-  // 先写回本地，表格立即按新顺序刷新；排序值从 1 开始依次递增
+  // 先写回本地，表格立即按新顺序刷新；保存的是当前用户的个人顺序，不影响其他人
   const updates = buildSortUpdates(list)
   try {
-    await fetchUpdateToolsSort(updates)
+    await fetchUpdateUserToolsSort(updates)
     ElMessage({ message: '排序已更新', type: 'success', grouping: true, duration: 1200 })
   } catch (error) {
     showApiError(error, '排序更新失败')
@@ -595,6 +627,7 @@ const persistSort = async (movedId: number, targetId: number) => {
 useTableSortable({
   tableRef,
   rows: pagedData,
+  draggable: '.row-personal',
   onEnd: (oldIndex, newIndex) => {
     const moved = pagedData.value[oldIndex]
     const target = pagedData.value[newIndex]
@@ -666,7 +699,10 @@ const isDirty = (row: Tool) => {
 
 const isSaving = (row: Tool) => savingMap[row.id] === true
 
-const rowClassName = ({ row }: { row: Tool }) => (isDirty(row) ? 'row-dirty' : '')
+const rowClassName = ({ row }: { row: Tool }) =>
+  [isDirty(row) ? 'row-dirty' : '', canReorderRow(row) ? 'row-personal' : 'row-locked']
+    .filter(Boolean)
+    .join(' ')
 
 /** 行内保存前的校验（分类、描述允许留空，避免历史数据无法保存） */
 const validateRow = (row: Tool) => {

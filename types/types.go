@@ -118,6 +118,8 @@ type Tool struct {
 	Catelog  string `json:"catelog"`
 	Desc     string `json:"desc"`
 	Sort     int    `json:"sort"`
+	// UserSort 当前用户的个人顺序（共享工具与自己的工具可以混排）；0 表示还没设置过个人顺序
+	UserSort int `json:"userSort,omitempty"`
 	// Hide 隐藏：只有 admin 可以设置，用来控制共享内容是否对普通用户可见；普通用户读到的永远是 false
 	Hide bool `json:"hide"`
 	// OwnerId 归属：0 表示 admin 维护的共享数据，大于 0 表示该用户的私有数据
@@ -135,6 +137,8 @@ type Catelog struct {
 	Id   int    `json:"id"`
 	Name string `json:"name"`
 	Sort int    `json:"sort"`
+	// UserSort 当前用户的个人顺序（共享分类与自己的分类可以混排）；0 表示还没设置过个人顺序
+	UserSort int `json:"userSort,omitempty"`
 	// Hide 隐藏：只有 admin 可以设置；普通用户读到的永远是 false
 	Hide bool `json:"hide"`
 	// OwnerId 归属：0 表示 admin 维护的共享数据，大于 0 表示该用户的私有数据
@@ -150,7 +154,9 @@ type SearchEngine struct {
 	QueryParam string `json:"queryParam"`
 	Logo       string `json:"logo"`
 	Sort       int    `json:"sort"`
-	Enabled    bool   `json:"enabled"`
+	// UserSort 当前用户的个人顺序（共享引擎与自己的引擎可以混排）；0 表示还没设置过个人顺序
+	UserSort int  `json:"userSort,omitempty"`
+	Enabled  bool `json:"enabled"`
 	// OwnerId 归属：0 表示 admin 维护的共享数据（启用的是所有人可见的引擎），大于 0 表示该用户的私有数据
 	OwnerId   int    `json:"ownerId"`
 	OwnerName string `json:"ownerName,omitempty"`

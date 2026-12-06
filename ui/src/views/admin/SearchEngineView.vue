@@ -18,10 +18,24 @@
       </div>
     </template>
 
-    <el-table ref="tableRef" v-loading="loading" :data="engines" row-key="id">
-      <el-table-column v-if="isCol('sort')" label="排序" width="70" align="center">
-        <template #default>
-          <el-icon class="drag-handle"><Rank /></el-icon>
+    <el-table ref="tableRef" v-loading="loading" :data="sortedEngines" :row-class-name="rowClassName" row-key="id">
+      <el-table-column v-if="isCol('sort')" label="排序" width="92" align="center">
+        <template #header>
+          <span class="column-with-tip">
+            排序
+            <el-tooltip
+              content="拖动只改你自己的顺序：共享搜索引擎和自己的可以混排，不影响其他用户"
+              placement="top"
+            >
+              <el-icon><QuestionFilled /></el-icon>
+            </el-tooltip>
+          </span>
+        </template>
+        <template #default="{ row }">
+          <div class="sort-cell">
+            <el-icon v-if="canReorderRow(row)" class="drag-handle"><Rank /></el-icon>
+            <span class="sort-value">{{ row.userSort || row.sort }}</span>
+          </div>
         </template>
       </el-table-column>
       <el-table-column v-if="isCol('logo')" label="Logo" width="80">
@@ -105,6 +119,14 @@
       <el-form-item label="查询参数" prop="queryParam">
         <el-input v-model="form.queryParam" placeholder="例如：wd" />
       </el-form-item>
+      <el-form-item v-if="!editing" label="排序">
+        <el-tooltip
+          content="-1（默认）排到最后；0 或留空排到最前；正数插入到该序号位置；保存后所有排序值会重排为 1、2、3…"
+          placement="top"
+        >
+          <el-input-number v-model="form.sort" :min="-1" :step="1" controls-position="right" />
+        </el-tooltip>
+      </el-form-item>
       <el-form-item label="Logo" prop="logo">
         <div class="url-field">
           <el-input v-model="form.logo" placeholder="可留空，留空时用名称首字符占位" />
@@ -130,7 +152,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Loading, Plus, Rank, Refresh } from '@element-plus/icons-vue'
+import { Loading, Plus, QuestionFilled, Rank, Refresh } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
   fetchAddSearchEngine,
@@ -139,7 +161,7 @@ import {
   fetchGetUrlInfo,
   fetchSaveSearchEngineLogo,
   fetchUpdateSearchEngine,
-  fetchUpdateSearchEnginesSort,
+  fetchUpdateUserSearchEnginesSort,
   showApiError,
   showApiWarning,
 } from '../../api'
@@ -159,6 +181,8 @@ interface EngineForm {
   baseUrl: string
   queryParam: string
   logo: string
+  /** 新增时的排序落点：-1 排到最后、0 排到最前、正数插入到该序号（编辑时不修改排序） */
+  sort: number
   enabled: boolean
 }
 
@@ -167,6 +191,8 @@ const createEmptyForm = (): EngineForm => ({
   baseUrl: '',
   queryParam: '',
   logo: '',
+  // -1 表示新增后自动排到最后；0 或留空表示排到最前；正数表示插入到该序号位置
+  sort: -1,
   enabled: true,
 })
 
@@ -206,6 +232,30 @@ const form = reactive<EngineForm>(createEmptyForm())
 
 /** 某一行是否可编辑 / 删除：管理员可以管理全部，普通用户只能管理自己的 */
 const canEditRow = (row: SearchEngine) => auth.canManage(row.ownerId)
+
+/** 某一行是否可以排进个人顺序：共享引擎 + 自己的引擎（管理员视角下其他人的引擎保持默认顺序） */
+const canReorderRow = (row: SearchEngine) => row.ownerId === 0 || row.ownerId === auth.user?.id
+
+/** 是否已经设置过个人顺序 */
+const hasUserSort = (row: SearchEngine) => (row.userSort ?? 0) > 0
+
+/**
+ * 表格数据：设置了个人顺序的引擎按 1..n 排在前面，其余（新加的引擎、管理员视角下其他用户的引擎）
+ * 按后端默认顺序追加在后面。与后端 applyUserSearchEngineOrder 的规则一致。
+ */
+const sortedEngines = computed(() =>
+  [...engines.value].sort((a, b) => {
+    const rankA = hasUserSort(a) ? 0 : 1
+    const rankB = hasUserSort(b) ? 0 : 1
+    if (rankA !== rankB) {
+      return rankA - rankB
+    }
+    if (rankA === 0 && a.userSort !== b.userSort) {
+      return (a.userSort ?? 0) - (b.userSort ?? 0)
+    }
+    return (a.sort ?? 0) - (b.sort ?? 0) || a.id - b.id
+  })
+)
 
 const rules: FormRules = {
   name: [{ required: true, message: '请输入搜索引擎名称', trigger: 'blur' }],
@@ -317,32 +367,60 @@ const loadEngines = async () => {
 
 // ==================== 拖拽排序 ====================
 
+/**
+ * 把个人顺序重写成 1..n：共享引擎和当前用户自己的引擎都可以参与混排，
+ * 管理员视角下其他人的引擎不在个人顺序里，保持默认顺序追加在后面。
+ */
+const buildSortUpdates = (list: SearchEngine[]) => {
+  const updates: { id: number; sort: number }[] = []
+  let index = 0
+  list.forEach((item) => {
+    if (!canReorderRow(item)) {
+      return
+    }
+    index += 1
+    item.userSort = index
+    updates.push({ id: item.id, sort: index })
+  })
+  return updates
+}
+
 const persistSort = async (movedId: number, targetId: number) => {
-  const list = [...engines.value]
+  const list = [...sortedEngines.value]
   const from = list.findIndex((item) => item.id === movedId)
   const to = list.findIndex((item) => item.id === targetId)
   if (from < 0 || to < 0) {
     return
   }
-  const [moved] = list.splice(from, 1)
+  const moved = list[from]
+  // 只能拖动共享引擎和自己的引擎（其他人的引擎不在当前用户的个人顺序里，只作为落点）
+  if (!canReorderRow(moved)) {
+    return
+  }
+  list.splice(from, 1)
   list.splice(to, 0, moved)
-  engines.value = list.map((item, index) => ({ ...item, sort: index + 1 }))
+  // 先写回本地，表格立即按新顺序刷新；保存的是当前用户的个人顺序，不影响其他人
+  const updates = buildSortUpdates(list)
   try {
-    await fetchUpdateSearchEnginesSort(list.map((item, index) => ({ id: item.id, sort: index + 1 })))
+    await fetchUpdateUserSearchEnginesSort(updates)
     clearSearchEngineCache()
-    ElMessage.success('排序已更新')
+    ElMessage({ message: '排序已更新', type: 'success', grouping: true, duration: 1200 })
   } catch (error) {
     showApiError(error, '排序更新失败')
     await loadEngines()
   }
 }
 
+const rowClassName = ({ row }: { row: SearchEngine }) =>
+  canReorderRow(row) ? 'row-personal' : 'row-locked'
+
 useTableSortable({
   tableRef,
-  rows: engines,
+  rows: sortedEngines,
+  draggable: '.row-personal',
   onEnd: (oldIndex, newIndex) => {
-    const moved = engines.value[oldIndex]
-    const target = engines.value[newIndex]
+    const moved = sortedEngines.value[oldIndex]
+    const target = sortedEngines.value[newIndex]
     if (!moved || !target) {
       return
     }

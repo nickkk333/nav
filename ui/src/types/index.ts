@@ -18,6 +18,8 @@ export interface Tool {
   catelogId: number
   desc: string
   sort: number
+  /** 当前用户的个人顺序（共享与自己的工具可混排）；未设置过时为空 */
+  userSort?: number
   /** 隐藏：只有管理员能设置，普通用户拿到的永远是 false */
   hide: boolean
   /** 归属：0 表示管理员维护的共享数据，大于 0 表示该用户的私有数据 */
@@ -32,6 +34,8 @@ export interface Catelog {
   id: number
   name: string
   sort: number
+  /** 当前用户的个人顺序（共享与自己的分类可混排）；未设置过时为空 */
+  userSort?: number
   /** 隐藏：只有管理员能设置，用于控制共享分类是否对普通用户可见 */
   hide: boolean
   /** 归属：0 表示共享分类，大于 0 表示该用户的私有分类 */
@@ -106,6 +110,8 @@ export interface SearchEngine {
   queryParam: string
   logo: string
   sort: number
+  /** 当前用户的个人顺序（共享引擎与自己的引擎可混排）；未设置过时为空 */
+  userSort?: number
   enabled: boolean
   /** 归属：0 表示管理员维护的共享引擎，大于 0 表示该用户的私有引擎 */
   ownerId: number

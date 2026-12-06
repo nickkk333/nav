@@ -196,6 +196,20 @@ func createTables() {
 			show_in_default BOOLEAN,
 			PRIMARY KEY (user_id, tool_id)
 		);`,
+		// 分类的个人顺序：每个用户可以把共享分类和自己的分类混在一起排，只对自己生效
+		`CREATE TABLE IF NOT EXISTS nav_user_catelog (
+			user_id INTEGER NOT NULL,
+			catelog_id INTEGER NOT NULL,
+			sort INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (user_id, catelog_id)
+		);`,
+		// 搜索引擎的个人顺序：每个用户可以把共享引擎和自己的引擎混在一起排，只对自己生效
+		`CREATE TABLE IF NOT EXISTS nav_user_search_engine (
+			user_id INTEGER NOT NULL,
+			search_engine_id INTEGER NOT NULL,
+			sort INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (user_id, search_engine_id)
+		);`,
 	}
 	for _, stmt := range statements {
 		if _, err := DB.Exec(stmt); err != nil {

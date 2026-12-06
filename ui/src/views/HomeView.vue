@@ -508,22 +508,38 @@ const applyToolsSort = (updates: { id: number; sort: number }[]) => {
 }
 
 /**
- * 分组内拖拽结束：先按新顺序刷新本地，再把该分组的顺序保存为当前用户的个人配置
- * （只影响自己的首页，不改变其他用户看到的顺序；分类之间互不影响，所以把分组内的顺序写成 1..n 即可）
+ * 分组内拖拽结束：把首页全部可见卡片的个人顺序重排成 1..N（全局序号），
+ * 只改变本次拖动所在分组里的相对顺序，其他分组与卡片的相对位置保持不变。
+ * 保存的是当前用户的个人配置，只影响自己的首页，不改变其他用户看到的顺序。
  */
 const persistSort = async (key: string, oldIndex: number, newIndex: number) => {
   const group = cardGroups.value.find((item) => item.key === key)
   if (!group) {
     return
   }
-  const order = group.items.map((item) => item.tool)
-  const [moved] = order.splice(oldIndex, 1)
-  if (!moved) {
+  const groupIds = group.items.map((item) => item.tool.id)
+  const [movedId] = groupIds.splice(oldIndex, 1)
+  if (movedId === undefined) {
     return
   }
-  order.splice(newIndex, 0, moved)
+  groupIds.splice(newIndex, 0, movedId)
 
-  const updates = order.map((tool, index) => ({ id: tool.id, sort: index + 1 }))
+  // 全局顺序里属于这个分组的位置依次换成组内的新顺序，其余卡片保持原位
+  const groupSet = new Set(groupIds)
+  const toolMap = new Map(tools.value.map((tool) => [tool.id, tool]))
+  const next: Tool[] = []
+  let cursor = 0
+  tools.value.forEach((tool) => {
+    if (!groupSet.has(tool.id)) {
+      next.push(tool)
+      return
+    }
+    const id = groupIds[cursor]
+    cursor += 1
+    next.push(toolMap.get(id) ?? tool)
+  })
+
+  const updates = next.map((tool, index) => ({ id: tool.id, sort: index + 1 }))
   applyToolsSort(updates)
   try {
     await fetchUpdateUserToolsSort(updates)

@@ -149,6 +149,8 @@ func main() {
 
 			// 首页个人配置（拖动排序、「是否在默认页显示」）：只对当前用户生效
 			private.PUT("/user/tools/sort", handler.UpdateUserToolsSortHandler)
+			private.PUT("/user/catelogs/sort", handler.UpdateUserCatelogsSortHandler)
+			private.PUT("/user/searchEngines/sort", handler.UpdateUserSearchEnginesSortHandler)
 			private.PUT("/user/tool/:id/showInDefault", handler.SetToolShowInDefaultHandler)
 
 			// 便签是私人数据：每个用户一份，连管理员也看不到别人的

@@ -3,6 +3,7 @@ package service
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/nickkk333/nav/database"
@@ -92,14 +93,60 @@ func GetAllTools() []types.Tool {
 	return queryTools(`1 = 1`)
 }
 
-// GetAdminTools 后台「工具管理」里当前用户能看到的工具：
-// 管理员看到所有用户的数据；普通用户看到共享的（未隐藏的）加上自己的
+// userToolSorts 当前用户的工具个人顺序：工具 id -> 排序值
+func userToolSorts(userID int) map[int]int {
+	rows, err := database.DB.Query(`SELECT tool_id, sort FROM nav_user_tool WHERE user_id = ? AND sort IS NOT NULL;`, userID)
+	if err != nil {
+		utils.CheckErr(err)
+		return map[int]int{}
+	}
+	defer rows.Close()
+	sorts := make(map[int]int)
+	for rows.Next() {
+		var id, value int
+		if err := rows.Scan(&id, &value); err != nil {
+			continue
+		}
+		sorts[id] = value
+	}
+	return sorts
+}
+
+// applyUserToolOrder 把工具列表排成当前用户的个人顺序：设置过个人顺序的工具按 1..n 排在前面，
+// 其余工具（后来新增的、以及管理员视角下其他用户的工具）保持默认顺序追加在后面。
+// 用户还没拖动过时直接返回默认顺序，避免现有用户看到的顺序发生变化。
+func applyUserToolOrder(actor types.Actor, list []types.Tool) []types.Tool {
+	sorts := userToolSorts(actor.UserID)
+	if len(sorts) == 0 {
+		return list
+	}
+	personal := make([]types.Tool, 0, len(list))
+	rest := make([]types.Tool, 0, len(list))
+	for _, tool := range list {
+		if value, ok := sorts[tool.Id]; ok {
+			tool.UserSort = value
+			personal = append(personal, tool)
+			continue
+		}
+		rest = append(rest, tool)
+	}
+	sort.SliceStable(personal, func(i, j int) bool {
+		if personal[i].UserSort != personal[j].UserSort {
+			return personal[i].UserSort < personal[j].UserSort
+		}
+		return personal[i].Id < personal[j].Id
+	})
+	return append(personal, rest...)
+}
+
+// GetAdminTools 后台「工具管理」的数据：管理员拿到全部工具，普通用户拿到共享的加上自己的。
+// 顺序按当前用户的个人顺序（共享与自己的工具可以混排），没排过的工具按默认顺序追加在后面。
 func GetAdminTools(actor types.Actor) []types.Tool {
 	if actor.IsAdmin {
-		return GetAllTools()
+		return applyUserToolOrder(actor, GetAllTools())
 	}
 	where, args := toolVisibleWhere(actor)
-	return queryTools(where, args...)
+	return applyUserToolOrder(actor, queryTools(where, args...))
 }
 
 // GetTool 按 id 取工具
@@ -378,6 +425,12 @@ func AddTool(actor types.Actor, data types.AddToolDto) (int64, error) {
 	if err = renumberRows(tx, `UPDATE nav_table SET sort = ? WHERE id = ?;`, ordered); err != nil {
 		return 0, err
 	}
+	// 新增时排序为 0（排到最前）：同时把创建者的个人顺序整体后移，让新工具在他的列表里真正排第一
+	if data.Sort == 0 {
+		if err = pinUserToolFirst(tx, actor.UserID, int(id)); err != nil {
+			return 0, err
+		}
+	}
 
 	if err = tx.Commit(); err != nil {
 		return 0, err
@@ -422,6 +475,21 @@ func renumberRows(tx *sql.Tx, sql string, ids []int64) error {
 		}
 	}
 	return nil
+}
+
+// pinUserToolFirst 把新工具排到当前用户个人顺序的最前面：其余个人顺序整体后移一位
+func pinUserToolFirst(tx *sql.Tx, userID, toolID int) error {
+	if _, err := tx.Exec(`UPDATE nav_user_tool SET sort = sort + 1 WHERE user_id = ? AND sort IS NOT NULL;`, userID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`
+		INSERT INTO nav_user_tool (user_id, tool_id, sort, show_in_default)
+		SELECT ?, ?, 1, NULL WHERE EXISTS (
+			SELECT 1 FROM nav_table t WHERE t.id = ? AND (t.owner_id = ? OR t.owner_id = 0)
+		)
+		ON CONFLICT(user_id, tool_id) DO UPDATE SET sort = 1;
+		`, userID, toolID, toolID, userID)
+	return err
 }
 
 // GetToolLogoById 根据 id 取出工具的图标网址与保存到本地的图片名（更新/删除前用于清理旧的本地图片）
@@ -607,17 +675,25 @@ func UpdateToolsSort(actor types.Actor, updates []types.UpdateToolsSortDto) erro
 	return tx.Commit()
 }
 
-// UpdateUserToolsSort 保存用户在首页拖动后的卡片顺序：只写入当前用户的个人配置，
-// 不影响其他人看到的顺序；不是该用户可见的卡片会被忽略
+// UpdateUserToolsSort 保存当前用户的工具个人顺序：只写入 nav_user_tool，不影响其他用户。
+// 可排序的范围是「共享工具 + 自己的工具」（管理员包含隐藏的共享工具），其他人的工具会被忽略。
 func UpdateUserToolsSort(actor types.Actor, updates []types.UpdateUserToolsSortDto) error {
-	where, visibilityArgs := toolVisibleWhere(actor)
+	if len(updates) == 0 {
+		return nil
+	}
+	// 个人顺序的范围比首页可见范围大一点：管理员的表格里也能给自己维护的隐藏共享工具排序
+	shared := `t.owner_id = 0 AND IFNULL(t."hide", 0) = 0`
+	if actor.IsAdmin {
+		shared = `t.owner_id = 0`
+	}
+	where := `(t.owner_id = ?) OR (` + shared + `)`
 	tx, err := database.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	// 可见范围在 SQL 里判断：事务持有唯一的数据库连接，不能再通过 database.DB 另发查询
-	// （可见范围的条件要用括号整体括起来，否则 OR 会把「指定了卡片 id」的条件打散）
+	// 范围在 SQL 里判断：事务持有唯一的数据库连接，不能再通过 database.DB 另发查询
+	// （范围条件要用括号整体括起来，否则 OR 会把「指定了卡片 id」的条件打散）
 	stmt, err := tx.Prepare(`
 		INSERT INTO nav_user_tool (user_id, tool_id, sort, show_in_default)
 		SELECT ?, t.id, ?, NULL FROM nav_table t WHERE t.id = ? AND (` + where + `)
@@ -628,9 +704,7 @@ func UpdateUserToolsSort(actor types.Actor, updates []types.UpdateUserToolsSortD
 	}
 	defer stmt.Close()
 	for _, update := range updates {
-		args := []any{actor.UserID, update.Sort, update.Id}
-		args = append(args, visibilityArgs...)
-		if _, err = stmt.Exec(args...); err != nil {
+		if _, err = stmt.Exec(actor.UserID, update.Sort, update.Id, actor.UserID); err != nil {
 			return err
 		}
 	}
