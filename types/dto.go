@@ -27,6 +27,11 @@ type SetToolShowInDefaultDto struct {
 	ShowInDefault bool `json:"showInDefault"`
 }
 
+// SetSharedDto 设置数据归属：shared 为 true 表示设为全站共享，false 表示取消共享、归属回到自己
+type SetSharedDto struct {
+	Shared bool `json:"shared"`
+}
+
 // AddTokenDto 新建 API Token：admin 可以指定属于哪个用户（ownerId 为 0 表示自己），普通用户只能给自己创建
 type AddTokenDto struct {
 	Name    string `json:"name"`

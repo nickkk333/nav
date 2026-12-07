@@ -202,15 +202,17 @@ func RemoveLocalImageIfUnused(userID int, url string) {
 	if name == "" {
 		return
 	}
-	ownerID := ownerIDOfDir(userID)
+	ownerCond, ownerArgs := ownerInDirSql(userID)
 	var toolCount, engineCount int
-	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_table WHERE owner_id = ? AND (logo_name = ? OR logo = ?);`,
-		ownerID, name, UploadUrlPrefix+name).Scan(&toolCount); err != nil {
+	toolArgs := append(append([]any{}, ownerArgs...), name, UploadUrlPrefix+name)
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_table WHERE `+ownerCond+` AND (logo_name = ? OR logo = ?);`,
+		toolArgs...).Scan(&toolCount); err != nil {
 		utils.CheckErr(err)
 		return
 	}
-	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_search_engine WHERE owner_id = ? AND logo = ?;`,
-		ownerID, UploadUrlPrefix+name).Scan(&engineCount); err != nil {
+	engineArgs := append(append([]any{}, ownerArgs...), UploadUrlPrefix+name)
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_search_engine WHERE `+ownerCond+` AND logo = ?;`,
+		engineArgs...).Scan(&engineCount); err != nil {
 		utils.CheckErr(err)
 		return
 	}

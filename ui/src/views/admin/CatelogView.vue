@@ -6,7 +6,7 @@
           <span class="card-header-title">{{ `当前共 ${catelogs.length} 条` }}</span>
           <span class="card-header-tip">
             {{ isAdmin
-              ? '管理员维护的共享分类（归属「共享」）所有用户可见，「隐藏」控制普通用户是否能看到'
+              ? '你新建的分类默认只有自己可见，在操作列点「共享」后归属变为「共享」、所有用户可见；点「不共享」收回。「隐藏」控制普通用户是否能看到共享分类'
               : '共享分类由管理员维护，只有自己添加的分类可以修改、删除' }}
           </span>
         </div>
@@ -73,13 +73,21 @@
           <el-switch v-model="row.hide" inline-prompt active-text="开" inactive-text="关" @change="saveRow(row)" />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="140" :fixed="isMobile ? false : 'right'">
+      <el-table-column label="操作" width="190" :fixed="isMobile ? false : 'right'">
         <template #default="{ row }">
           <span v-if="isSaving(row)" class="cell-status">保存中…</span>
           <template v-else-if="isDirty(row)">
             <el-button link type="primary" @click="saveRow(row)">保存</el-button>
             <el-button link type="info" @click="revertRow(row)">撤销</el-button>
           </template>
+          <el-button
+            v-if="canToggleShared(row)"
+            link
+            :type="row.ownerId === 0 ? 'warning' : 'primary'"
+            @click="handleToggleShared(row)"
+          >
+            {{ row.ownerId === 0 ? '不共享' : '共享' }}
+          </el-button>
           <el-popconfirm
             v-if="canEditRow(row)"
             :title="`确定要删除分类 ${row.name} 及其下的卡片吗？其他用户放在这个分类里的卡片会变成未分类`"
@@ -130,6 +138,7 @@ import type { FormInstance, FormRules } from 'element-plus'
 import {
   fetchAddCateLog,
   fetchDeleteCatelog,
+  fetchSetCatelogShared,
   fetchUpdateCateLog,
   fetchUpdateUserCatelogsSort,
   showApiError,
@@ -202,6 +211,10 @@ const sortedCatelogs = computed<Catelog[]>(() =>
 
 /** 某一行是否可编辑 / 删除：管理员可以管理全部，普通用户只能管理自己的 */
 const canEditRow = (row: Catelog) => auth.canManage(row.ownerId)
+
+/** 某一行是否可以切换「共享 / 不共享」：只有管理员，且只能是自己维护的内容（共享的或归自己的） */
+const canToggleShared = (row: Catelog) =>
+  isAdmin.value && (row.ownerId === 0 || row.ownerId === auth.user?.id)
 
 /** 某一行是否可以排进个人顺序：共享分类 + 自己的分类（重命名/删除仍按 canEditRow 限制） */
 const canReorderRow = (row: Catelog) =>
@@ -412,6 +425,19 @@ const handleDelete = async (id: number) => {
     ElMessage.success('删除分类成功')
   } catch (error) {
     showApiWarning(error, '删除分类失败')
+  } finally {
+    await reload()
+  }
+}
+
+/** 共享 / 不共享：共享后归属变为「共享」、所有用户可见；不共享后归属回到自己，普通用户看不到 */
+const handleToggleShared = async (row: Catelog) => {
+  const shared = row.ownerId !== 0
+  try {
+    await fetchSetCatelogShared(row.id, shared)
+    ElMessage.success(shared ? '已共享，所有用户可见' : '已取消共享，只有你自己可见')
+  } catch (error) {
+    showApiWarning(error, '设置共享失败')
   } finally {
     await reload()
   }

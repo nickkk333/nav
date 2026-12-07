@@ -58,23 +58,17 @@ func GetAdminSearchEngines(actor types.Actor) []types.SearchEngine {
 	return applyUserSearchEngineOrder(actor, queryEngines(`(e.owner_id = ?) OR (e.owner_id = 0 AND e.enabled = 1)`, actor.UserID))
 }
 
-// GetEnabledSearchEngines 首页搜索可用的引擎：admin 启用的共享引擎 + 自己启用的；管理员只有共享的。
+// GetEnabledSearchEngines 首页搜索可用的引擎：自己启用的加上共享的启用引擎。
+// 管理员与普通用户一致：管理员自己新增的引擎默认归自己，需要「共享」后才对所有用户可见。
 // 顺序同样是当前用户的个人顺序。
 func GetEnabledSearchEngines(actor types.Actor) []types.SearchEngine {
-	if actor.IsAdmin {
-		return applyUserSearchEngineOrder(actor, queryEngines(`e.owner_id = 0 AND e.enabled = 1`))
-	}
 	return applyUserSearchEngineOrder(actor, queryEngines(`((e.owner_id = ?) OR e.owner_id = 0) AND e.enabled = 1`, actor.UserID))
 }
 
-// GetUsableSearchEngines 解析「默认搜索引擎」时使用的范围：
-// 管理员只有共享引擎（不会把某个用户的私有引擎当成自己的默认）；普通用户是共享的（启用的）
-// 加上自己的全部引擎（自己被停用的也保留，便于「默认引擎被停用」时按原有规则回落）。
+// GetUsableSearchEngines 解析「默认搜索引擎」时使用的范围：共享的（启用的）加上自己的全部引擎
+// （自己被停用的也保留，便于「默认引擎被停用」时按原有规则回落）。管理员与普通用户一致。
 // 顺序按当前用户的个人顺序，「第一个启用的」即个人顺序里的第一个。
 func GetUsableSearchEngines(actor types.Actor) []types.SearchEngine {
-	if actor.IsAdmin {
-		return applyUserSearchEngineOrder(actor, queryEngines(`e.owner_id = 0`))
-	}
 	return applyUserSearchEngineOrder(actor, queryEngines(`(e.owner_id = ?) OR (e.owner_id = 0 AND e.enabled = 1)`, actor.UserID))
 }
 
@@ -248,6 +242,42 @@ func DeleteSearchEngine(actor types.Actor, id int) error {
 	// 同时删除该搜索引擎保存在本地的 logo 图片
 	RemoveLocalImageIfUnused(ownerDirUid(engine.OwnerId), engine.Logo)
 	return nil
+}
+
+// SetSearchEngineShared 管理员把自己的引擎设为共享（归属改为「共享」，所有用户可见）或取消共享（归属回到自己）。
+// 取消共享时清掉其他用户对它的个人顺序，避免以后重新共享时旧顺序复活。
+func SetSearchEngineShared(actor types.Actor, id int, shared bool) error {
+	if !actor.IsAdmin {
+		return ErrForbidden
+	}
+	engine, ok := GetSearchEngineById(id)
+	if !ok {
+		return sql.ErrNoRows
+	}
+	if engine.OwnerId != types.OwnerShared && engine.OwnerId != actor.UserID {
+		return ErrForbidden
+	}
+	ownerID := actor.UserID
+	if shared {
+		ownerID = types.OwnerShared
+	}
+	if engine.OwnerId == ownerID {
+		return nil
+	}
+	tx, err := database.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE nav_search_engine SET owner_id = ? WHERE id = ?;`, ownerID, id); err != nil {
+		return utils.CheckErr(err)
+	}
+	if !shared {
+		if _, err = tx.Exec(`DELETE FROM nav_user_search_engine WHERE search_engine_id = ? AND user_id <> ?;`, id, actor.UserID); err != nil {
+			return utils.CheckErr(err)
+		}
+	}
+	return utils.CheckErr(tx.Commit())
 }
 
 // UpdateUserSearchEnginesSort 保存当前用户拖动后的搜索引擎顺序：只写入 nav_user_search_engine，

@@ -89,7 +89,7 @@ func ExportBackupToDataDir() {
 
 // ImportBackupData 导入备份数据到当前用户的数据范围：
 //   - 备份里属于当前用户有权管理的内容按原归属导入；无权管理的（例如普通用户导入的备份里带着别人的私有数据）
-//     一律归到当前用户名下（管理员导入的成为共享内容）
+//     一律归到当前用户名下（管理员导入的归到管理员自己，保持私有）
 //   - 工具、搜索引擎同 id 的记录会被覆盖（只覆盖当前用户有权管理的记录），没出现在备份里的记录保持不动
 //   - 分类按「名称 + 归属」合并；便签合并导入到当前用户的便签（保留现有的，备份内容追加，重复的跳过）
 //   - 导入完成后异步获取图片：备份里只存了图标网址，这里按网址重新缓存/下载
@@ -120,13 +120,12 @@ func ImportBackupData(actor types.Actor, data types.BackupData) error {
 		return err
 	}
 	// 分类排序统一重排成从 1 开始依次递增，与后台分类管理的规则保持一致
+	// （共享分类与当前用户自己的分类分开重排；管理员自己的私有分类同样要重排）
 	if err = renumberCatelogs(tx, types.OwnerShared); err != nil {
 		return err
 	}
-	if !actor.IsAdmin {
-		if err = renumberCatelogs(tx, actor.UserID); err != nil {
-			return err
-		}
+	if err = renumberCatelogs(tx, actor.UserID); err != nil {
+		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err

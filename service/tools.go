@@ -21,12 +21,9 @@ const toolColumns = `t.id, t.name, t.url, t.internal_url, t.logo, t.logo_name, t
 const sharedNotHiddenSql = `t.owner_id = 0 AND IFNULL(t."hide", 0) = 0
 		AND IFNULL((SELECT c."hide" FROM nav_catelog c WHERE c.id = t.catelog_id), 0) = 0`
 
-// toolVisibleWhere 当前用户在首页能看到的卡片范围：
-// 管理员看到的是自己维护的共享内容（隐藏的除外）；普通用户看到共享的（未隐藏的）加上自己的
+// toolVisibleWhere 当前用户在首页能看到的卡片范围：自己的加上共享的（未隐藏、所在分类未隐藏）。
+// 管理员与普通用户一致：管理员自己新增的卡片默认归自己，需要「共享」后才对所有用户可见。
 func toolVisibleWhere(actor types.Actor) (string, []any) {
-	if actor.IsAdmin {
-		return `(` + sharedNotHiddenSql + `)`, nil
-	}
 	return `(t.owner_id = ?) OR (` + sharedNotHiddenSql + `)`, []any{actor.UserID}
 }
 
@@ -201,10 +198,9 @@ func resolveCatelog(actor types.Actor, catelogId int, catelogName string) (types
 	if name == "" {
 		return types.Catelog{}, nil
 	}
-	if !actor.IsAdmin {
-		if cate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, name, actor.UserID); ok {
-			return cate, nil
-		}
+	// 先找自己的（管理员新增的分类默认归自己，同样要能找到），再找共享的
+	if cate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, name, actor.UserID); ok {
+		return cate, nil
 	}
 	if cate, ok := getCatelogWhere(`name = ? AND owner_id = 0 AND IFNULL("hide", 0) = 0`, name); ok {
 		return cate, nil
@@ -382,7 +378,7 @@ func ResolveToolInsertIndex(sort int, count int) int {
 	return index
 }
 
-// AddTool 新增工具：归属为当前用户（管理员新增的是全站共享的工具），
+// AddTool 新增工具：归属为当前用户（管理员新增的默认也是私有的，需要手动「共享」才全站可见），
 // 「隐藏」只有管理员能设置；排序规则：-1（默认）或负数排到最后；0 或留空排到最前；正数插入到该序号位置，
 // 落位完成后把所有工具的排序值重排成从 1 开始依次递增
 func AddTool(actor types.Actor, data types.AddToolDto) (int64, error) {
@@ -615,9 +611,11 @@ func RemoveToolLogoIfUnused(uid int, logo string, logoName string) {
 	}
 	// 同一目录里还有别的工具在引用这张图片（logo_name 指向它，或老数据把本地地址存在 logo 里）时不删
 	var count int
+	ownerCond, ownerArgs := ownerInDirSql(uid)
+	args := append(ownerArgs, name, UploadUrlPrefix+name)
 	if err := database.DB.QueryRow(
-		`SELECT COUNT(*) FROM nav_table WHERE owner_id = ? AND (logo_name = ? OR logo = ?);`,
-		ownerIDOfDir(uid), name, UploadUrlPrefix+name).Scan(&count); err != nil {
+		`SELECT COUNT(*) FROM nav_table WHERE `+ownerCond+` AND (logo_name = ? OR logo = ?);`,
+		args...).Scan(&count); err != nil {
 		utils.CheckErr(err)
 		return
 	}
@@ -627,12 +625,23 @@ func RemoveToolLogoIfUnused(uid int, logo string, logoName string) {
 	RemoveLocalImageByName(uid, name)
 }
 
-// ownerIDOfDir 数据目录对应的归属值（ownerDirUid 的逆运算）
-func ownerIDOfDir(uid int) int {
+// ownerIDsOfDir 数据目录里可能存放的归属值（ownerDirUid 的逆运算）：
+// 管理员目录同时存放共享数据（归属 0）与管理员自己的私有数据，其余目录只有该用户自己的
+func ownerIDsOfDir(uid int) []int {
 	if uid == database.AdminID() {
-		return types.OwnerShared
+		return []int{types.OwnerShared, uid}
 	}
-	return uid
+	return []int{uid}
+}
+
+// ownerInDirSql 生成「记录归属落在该数据目录里」的条件与参数，用于图标引用计数
+func ownerInDirSql(uid int) (string, []any) {
+	ids := ownerIDsOfDir(uid)
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	return `owner_id IN (` + placeholders(len(ids)) + `)`, args
 }
 
 // DeleteTool 删除工具：管理员可以删除任何工具，普通用户只能删除自己添加的（永久删除）
@@ -756,4 +765,40 @@ func SetToolShowInDefault(actor types.Actor, id int, show bool) error {
 		ON CONFLICT(user_id, tool_id) DO UPDATE SET show_in_default = excluded.show_in_default;
 		`, actor.UserID, id, show)
 	return utils.CheckErr(err)
+}
+
+// SetToolShared 管理员把自己的工具设为共享（归属改为「共享」，所有用户可见）或取消共享（归属回到自己）。
+// 取消共享时清掉其他用户对它的个人配置（排序 / 默认页显示），避免以后重新共享时旧设置复活。
+func SetToolShared(actor types.Actor, id int, shared bool) error {
+	if !actor.IsAdmin {
+		return ErrForbidden
+	}
+	tool, ok := GetTool(id)
+	if !ok {
+		return fmt.Errorf("工具不存在")
+	}
+	if tool.OwnerId != types.OwnerShared && tool.OwnerId != actor.UserID {
+		return ErrForbidden
+	}
+	ownerID := actor.UserID
+	if shared {
+		ownerID = types.OwnerShared
+	}
+	if tool.OwnerId == ownerID {
+		return nil
+	}
+	tx, err := database.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE nav_table SET owner_id = ? WHERE id = ?;`, ownerID, id); err != nil {
+		return utils.CheckErr(err)
+	}
+	if !shared {
+		if _, err = tx.Exec(`DELETE FROM nav_user_tool WHERE tool_id = ? AND user_id <> ?;`, id, actor.UserID); err != nil {
+			return utils.CheckErr(err)
+		}
+	}
+	return utils.CheckErr(tx.Commit())
 }

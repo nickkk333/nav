@@ -751,6 +751,75 @@ func UpdateCatelogHandler(c *gin.Context) {
 	})
 }
 
+// SetToolSharedHandler 管理员设置工具是否共享（归属「共享」或在管理员名下）
+func SetToolSharedHandler(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "errorMessage": "无效的ID"})
+		return
+	}
+	var data types.SetSharedDto
+	if err := c.ShouldBindJSON(&data); err != nil {
+		utils.CheckErr(err)
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success":      false,
+			"errorMessage": err.Error(),
+		})
+		return
+	}
+	if err := service.SetToolShared(middleware.Actor(c), id, data.Shared); err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"success": true, "message": "已保存"})
+}
+
+// SetCatelogSharedHandler 管理员设置分类是否共享
+func SetCatelogSharedHandler(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "errorMessage": "无效的ID"})
+		return
+	}
+	var data types.SetSharedDto
+	if err := c.ShouldBindJSON(&data); err != nil {
+		utils.CheckErr(err)
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success":      false,
+			"errorMessage": err.Error(),
+		})
+		return
+	}
+	if err := service.SetCatelogShared(middleware.Actor(c), id, data.Shared); err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"success": true, "message": "已保存"})
+}
+
+// SetSearchEngineSharedHandler 管理员设置搜索引擎是否共享
+func SetSearchEngineSharedHandler(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "errorMessage": "无效的ID"})
+		return
+	}
+	var data types.SetSharedDto
+	if err := c.ShouldBindJSON(&data); err != nil {
+		utils.CheckErr(err)
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success":      false,
+			"errorMessage": err.Error(),
+		})
+		return
+	}
+	if err := service.SetSearchEngineShared(middleware.Actor(c), id, data.Shared); err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(200, gin.H{"success": true, "message": "已保存"})
+}
+
 func UpdateCatelogsSortHandler(c *gin.Context) {
 	var updates []types.UpdateCatelogsSortDto
 	if err := c.ShouldBindJSON(&updates); err != nil {

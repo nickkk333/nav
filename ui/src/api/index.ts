@@ -151,6 +151,12 @@ export const fetchDeleteTool = async (id: number): Promise<ApiResult> => {
   return data
 }
 
+/** 管理员把自己维护的工具设为共享（所有用户可见）或取消共享（归属回到自己） */
+export const fetchSetToolShared = async (id: number, shared: boolean): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>(`/admin/tool/${id}/shared`, { shared })
+  return data
+}
+
 /**
  * 给工具上传本地图标：图片按工具名称命名保存到 data 目录（data/images，与按网址自动下载的图标命名一致），
  * 后端同时把该工具的图标网址与 logo 图片名改成这张图片，返回图标图片名与本地地址
@@ -222,6 +228,12 @@ export const fetchUpdateCateLog = async (payload: Partial<Catelog>): Promise<Api
 
 export const fetchDeleteCatelog = async (id: number): Promise<ApiResult> => {
   const { data } = await http.delete<ApiResult>(`/admin/catelog/${id}`)
+  return data
+}
+
+/** 管理员把自己维护的分类设为共享（所有用户可见）或取消共享（归属回到自己） */
+export const fetchSetCatelogShared = async (id: number, shared: boolean): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>(`/admin/catelog/${id}/shared`, { shared })
   return data
 }
 
@@ -330,6 +342,12 @@ export const fetchUpdateSearchEngine = async (payload: Partial<SearchEngine>): P
 
 export const fetchDeleteSearchEngine = async (id: number): Promise<ApiResult> => {
   const { data } = await http.delete<ApiResult>(`/admin/searchEngine/${id}`)
+  return data
+}
+
+/** 管理员把自己维护的搜索引擎设为共享（所有用户可用）或取消共享（归属回到自己） */
+export const fetchSetSearchEngineShared = async (id: number, shared: boolean): Promise<ApiResult> => {
+  const { data } = await http.put<ApiResult>(`/admin/searchEngine/${id}/shared`, { shared })
   return data
 }
 

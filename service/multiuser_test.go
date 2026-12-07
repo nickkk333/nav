@@ -63,6 +63,60 @@ func findToolById(tools []types.Tool, id int) (types.Tool, bool) {
 	return types.Tool{}, false
 }
 
+// addSharedCatelog 管理员新建分类（默认归自己）并设为共享，返回共享后的分类记录
+func addSharedCatelog(t *testing.T, admin types.Actor, name string, sortValue int) types.Catelog {
+	t.Helper()
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: name, Sort: sortValue}); err != nil {
+		t.Fatalf("添加分类 %s 失败: %v", name, err)
+	}
+	mine, ok := getCatelogWhere(`name = ? AND owner_id = ?`, name, admin.UserID)
+	if !ok {
+		t.Fatalf("管理员新建的分类 %s 应归属管理员自己", name)
+	}
+	if err := SetCatelogShared(admin, mine.Id, true); err != nil {
+		t.Fatalf("共享分类 %s 失败: %v", name, err)
+	}
+	shared, ok := getCatelogWhere(`name = ? AND owner_id = 0`, name)
+	if !ok {
+		t.Fatalf("共享后分类 %s 的归属应为共享", name)
+	}
+	return shared
+}
+
+// addSharedTool 管理员新建工具（默认归自己）并设为共享，返回工具 id
+func addSharedTool(t *testing.T, admin types.Actor, data types.AddToolDto) int {
+	t.Helper()
+	id, err := AddTool(admin, data)
+	if err != nil {
+		t.Fatalf("添加工具 %s 失败: %v", data.Name, err)
+	}
+	tool, ok := GetTool(int(id))
+	if !ok || tool.OwnerId != admin.UserID {
+		t.Fatalf("管理员新建的工具 %s 应归属管理员自己: %+v", data.Name, tool)
+	}
+	if err := SetToolShared(admin, int(id), true); err != nil {
+		t.Fatalf("共享工具 %s 失败: %v", data.Name, err)
+	}
+	return int(id)
+}
+
+// addSharedSearchEngine 管理员新增搜索引擎（默认归自己）并设为共享，返回引擎 id
+func addSharedSearchEngine(t *testing.T, admin types.Actor, engine types.SearchEngine) int {
+	t.Helper()
+	id, err := AddSearchEngine(admin, engine)
+	if err != nil {
+		t.Fatalf("添加搜索引擎 %s 失败: %v", engine.Name, err)
+	}
+	saved, ok := GetSearchEngineById(int(id))
+	if !ok || saved.OwnerId != admin.UserID {
+		t.Fatalf("管理员新增的搜索引擎 %s 应归属管理员自己: %+v", engine.Name, saved)
+	}
+	if err := SetSearchEngineShared(admin, int(id), true); err != nil {
+		t.Fatalf("共享搜索引擎 %s 失败: %v", engine.Name, err)
+	}
+	return int(id)
+}
+
 // 多用户隔离：admin 的内容所有人可见，普通用户只能管理自己的数据，首页的个人配置互不影响
 func TestMultiUserIsolation(t *testing.T) {
 	cleanup := setupMultiUserDB(t)
@@ -74,16 +128,24 @@ func TestMultiUserIsolation(t *testing.T) {
 	}
 	admin := types.Actor{UserID: adminID, IsAdmin: true}
 
-	// 管理员维护共享内容：一个分类、两张工具（其中一张隐藏）
+	// 管理员新建的内容默认归自己（私有）：一个分类、两张工具（其中一张隐藏）
 	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享分类", Sort: -1}); err != nil {
-		t.Fatalf("添加共享分类失败: %v", err)
+		t.Fatalf("添加分类失败: %v", err)
 	}
-	shared, err := AddTool(admin, types.AddToolDto{Name: "GitHub", Url: "https://github.com", Catelog: "共享分类", Sort: -1})
+	privateCate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, "共享分类", adminID)
+	if !ok {
+		t.Fatal("管理员新建的分类应归属管理员自己")
+	}
+	privateTool, err := AddTool(admin, types.AddToolDto{Name: "GitHub", Url: "https://github.com", Catelog: "共享分类", Sort: -1})
 	if err != nil {
-		t.Fatalf("添加共享工具失败: %v", err)
+		t.Fatalf("添加工具失败: %v", err)
 	}
-	if _, err := AddTool(admin, types.AddToolDto{Name: "Hidden", Url: "https://example.org", Catelog: "共享分类", Sort: -1, Hide: true}); err != nil {
+	hiddenTool, err := AddTool(admin, types.AddToolDto{Name: "Hidden", Url: "https://example.org", Catelog: "共享分类", Sort: -1, Hide: true})
+	if err != nil {
 		t.Fatalf("添加隐藏工具失败: %v", err)
+	}
+	if tool, _ := GetTool(int(privateTool)); tool.OwnerId != adminID || tool.CatelogId != privateCate.Id {
+		t.Fatalf("管理员新建的工具应归属自己并挂在自己的分类上: %+v", tool)
 	}
 
 	// 管理员创建新用户：唯一识别码由服务端生成，并作为初始密码
@@ -101,6 +163,29 @@ func TestMultiUserIsolation(t *testing.T) {
 		t.Fatal("重复的用户名不应该创建成功")
 	}
 	alice := types.Actor{UserID: user.Id}
+
+	// 还没共享：普通用户看不到管理员的私有内容（首页、管理页、搜索都不出现）
+	if tools, catelogs := HomeView(alice); len(tools) != 0 || len(catelogs) != 0 {
+		t.Fatalf("管理员未共享的内容普通用户不应看到，实际工具 %+v 分类 %+v", tools, catelogs)
+	}
+	if got := GetAdminTools(alice); len(got) != 0 {
+		t.Fatalf("管理页也不应看到管理员的私有内容，实际 %+v", got)
+	}
+
+	// 管理员把这三条内容共享出去：归属变为「共享」，普通用户立刻可见
+	if err := SetCatelogShared(admin, privateCate.Id, true); err != nil {
+		t.Fatalf("共享分类失败: %v", err)
+	}
+	if err := SetToolShared(admin, int(privateTool), true); err != nil {
+		t.Fatalf("共享工具失败: %v", err)
+	}
+	if err := SetToolShared(admin, int(hiddenTool), true); err != nil {
+		t.Fatalf("共享隐藏工具失败: %v", err)
+	}
+	shared := privateTool
+	if tool, _ := GetTool(int(shared)); tool.OwnerId != types.OwnerShared {
+		t.Fatalf("共享后工具归属应为共享: %+v", tool)
+	}
 
 	// 新用户首次登录：只看得到管理员未隐藏的共享内容
 	tools, catelogs := HomeView(alice)
@@ -274,16 +359,10 @@ func TestUserToolsSortIsPersonal(t *testing.T) {
 		t.Fatal(err)
 	}
 	bob := types.Actor{UserID: user.Id}
-	if err := AddCatelog(admin, types.AddCatelogDto{Name: "常用", Sort: -1}); err != nil {
-		t.Fatal(err)
-	}
+	addSharedCatelog(t, admin, "常用", -1)
 	var ids []int
 	for _, name := range []string{"A", "B", "C"} {
-		id, err := AddTool(admin, types.AddToolDto{Name: name, Url: "https://" + name + ".com", Catelog: "常用", Sort: -1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, int(id))
+		ids = append(ids, addSharedTool(t, admin, types.AddToolDto{Name: name, Url: "https://" + name + ".com", Catelog: "常用", Sort: -1}))
 	}
 	// bob 把 C 拖到最前
 	if err := UpdateUserToolsSort(bob, []types.UpdateUserToolsSortDto{{Id: ids[2], Sort: 1}, {Id: ids[0], Sort: 2}, {Id: ids[1], Sort: 3}}); err != nil {
@@ -316,17 +395,11 @@ func TestUserCatelogsSortIsPersonal(t *testing.T) {
 	}
 	dave := types.Actor{UserID: user.Id}
 
-	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享甲", Sort: -1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享乙", Sort: -1}); err != nil {
-		t.Fatal(err)
-	}
+	sharedA := addSharedCatelog(t, admin, "共享甲", -1)
+	sharedB := addSharedCatelog(t, admin, "共享乙", -1)
 	if err := AddCatelog(dave, types.AddCatelogDto{Name: "我的丙", Sort: -1}); err != nil {
 		t.Fatal(err)
 	}
-	sharedA, _ := getCatelogWhere(`name = ? AND owner_id = 0`, "共享甲")
-	sharedB, _ := getCatelogWhere(`name = ? AND owner_id = 0`, "共享乙")
 	mine, _ := getCatelogWhere(`name = ? AND owner_id = ?`, "我的丙", user.Id)
 
 	// 没拖动过时保持默认顺序（共享在前、自己的在后），不会出现个人排序值
@@ -398,16 +471,10 @@ func TestUserToolsSortMixesSharedAndOwn(t *testing.T) {
 	}
 	erin := types.Actor{UserID: user.Id}
 
-	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享", Sort: -1}); err != nil {
-		t.Fatal(err)
-	}
+	addSharedCatelog(t, admin, "共享", -1)
 	sharedIDs := make([]int, 0, 2)
 	for _, name := range []string{"共享一", "共享二"} {
-		id, err := AddTool(admin, types.AddToolDto{Name: name, Url: "https://s.example.com", Catelog: "共享", Sort: -1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sharedIDs = append(sharedIDs, int(id))
+		sharedIDs = append(sharedIDs, addSharedTool(t, admin, types.AddToolDto{Name: name, Url: "https://s.example.com", Catelog: "共享", Sort: -1}))
 	}
 	if err := AddCatelog(erin, types.AddCatelogDto{Name: "私有", Sort: -1}); err != nil {
 		t.Fatal(err)
@@ -481,6 +548,12 @@ func TestUserSearchEnginesSortIsPersonal(t *testing.T) {
 	}
 	sharedA := addEngine(admin, "共享一")
 	sharedB := addEngine(admin, "共享二")
+	// 管理员新增的引擎默认归自己，共享后普通用户才可见
+	for _, id := range []int{sharedA, sharedB} {
+		if err := SetSearchEngineShared(admin, id, true); err != nil {
+			t.Fatalf("共享搜索引擎失败: %v", err)
+		}
+	}
 
 	user, err := CreateUser("frank")
 	if err != nil {
@@ -574,29 +647,20 @@ func TestAddWithSortZeroFirstAndMinusOneLast(t *testing.T) {
 	}
 	gina := types.Actor{UserID: user.Id}
 
-	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享分类", Sort: -1}); err != nil {
-		t.Fatal(err)
-	}
-	sharedCate, _ := getCatelogWhere(`name = ? AND owner_id = 0`, "共享分类")
-	sharedToolID, err := AddTool(admin, types.AddToolDto{Name: "共享工具", Url: "https://shared.example.com", Catelog: "共享分类", Sort: -1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sharedEngineID, err := AddSearchEngine(admin, types.SearchEngine{
+	sharedCate := addSharedCatelog(t, admin, "共享分类", -1)
+	sharedToolID := addSharedTool(t, admin, types.AddToolDto{Name: "共享工具", Url: "https://shared.example.com", Catelog: "共享分类", Sort: -1})
+	sharedEngineID := addSharedSearchEngine(t, admin, types.SearchEngine{
 		Name: "共享引擎", BaseUrl: "https://shared-engine.example.com/s", QueryParam: "q", Enabled: true, Sort: -1,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	// 先给共享条目设置个人顺序，模拟用户已经拖动过
 	if err := UpdateUserCatelogsSort(gina, []types.UpdateCatelogsSortDto{{Id: sharedCate.Id, Sort: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpdateUserToolsSort(gina, []types.UpdateUserToolsSortDto{{Id: int(sharedToolID), Sort: 1}}); err != nil {
+	if err := UpdateUserToolsSort(gina, []types.UpdateUserToolsSortDto{{Id: sharedToolID, Sort: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpdateUserSearchEnginesSort(gina, []types.UpdateUserSearchEnginesSortDto{{Id: int(sharedEngineID), Sort: 1}}); err != nil {
+	if err := UpdateUserSearchEnginesSort(gina, []types.UpdateUserSearchEnginesSortDto{{Id: sharedEngineID, Sort: 1}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -661,9 +725,7 @@ func TestCatelogScopedByNameAndId(t *testing.T) {
 	}
 	carol := types.Actor{UserID: user.Id}
 
-	if err := AddCatelog(admin, types.AddCatelogDto{Name: "工具", Sort: -1}); err != nil {
-		t.Fatal(err)
-	}
+	sharedCate := addSharedCatelog(t, admin, "工具", -1)
 	if err := AddCatelog(carol, types.AddCatelogDto{Name: "工具", Sort: -1}); err == nil {
 		t.Fatal("普通用户不应创建与共享分类同名的分类（扩展按名称选择分类时会有歧义）")
 	}
@@ -685,7 +747,6 @@ func TestCatelogScopedByNameAndId(t *testing.T) {
 	}
 
 	// 管理员重命名共享分类：只影响共享工具，其他用户放在该分类里的工具也跟着改名
-	sharedCate, _ := getCatelogWhere(`name = ? AND owner_id = 0`, "工具")
 	if err := UpdateCatelog(admin, types.UpdateCatelogDto{Id: sharedCate.Id, Name: "工具箱", Sort: sharedCate.Sort}); err != nil {
 		t.Fatalf("重命名共享分类失败: %v", err)
 	}
@@ -694,5 +755,182 @@ func TestCatelogScopedByNameAndId(t *testing.T) {
 	}
 	if _, ok := getCatelogWhere(`name = ? AND owner_id = 0`, "工具箱"); !ok {
 		t.Fatal("共享分类应已重命名")
+	}
+}
+
+// 管理员新建的内容默认归自己（私有），可以在操作列「共享 / 取消共享」：
+// 共享后归属「共享」、所有用户可见；取消共享后归属回到管理员、普通用户不可见，
+// 并清掉普通用户留下的个人配置（排序 / 默认页显示），避免以后重新共享时旧设置复活
+func TestAdminOwnedContentSharedToggle(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminID := database.AdminID()
+	admin := types.Actor{UserID: adminID, IsAdmin: true}
+	user, err := CreateUser("hank")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hank := types.Actor{UserID: user.Id}
+
+	// 管理员新建分类、工具、搜索引擎：全部默认归自己
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "我的工具箱", Sort: -1}); err != nil {
+		t.Fatalf("添加分类失败: %v", err)
+	}
+	cate, ok := getCatelogWhere(`name = ?`, "我的工具箱")
+	if !ok || cate.OwnerId != adminID {
+		t.Fatalf("管理员新建的分类应归属自己: %+v", cate)
+	}
+	toolID, err := AddTool(admin, types.AddToolDto{Name: "私有工具", Url: "https://private.example.com", Catelog: "我的工具箱", Sort: -1})
+	if err != nil {
+		t.Fatalf("添加工具失败: %v", err)
+	}
+	if tool, _ := GetTool(int(toolID)); tool.OwnerId != adminID || tool.CatelogId != cate.Id {
+		t.Fatalf("管理员新建的工具应归属自己并挂在自己的分类上: %+v", tool)
+	}
+	engineID, err := AddSearchEngine(admin, types.SearchEngine{
+		Name: "私有引擎", BaseUrl: "https://private-engine.example.com/s", QueryParam: "q", Enabled: true, Sort: -1,
+	})
+	if err != nil {
+		t.Fatalf("添加搜索引擎失败: %v", err)
+	}
+	if engine, _ := GetSearchEngineById(int(engineID)); engine.OwnerId != adminID {
+		t.Fatalf("管理员新增的搜索引擎应归属自己: %+v", engine)
+	}
+
+	assertVisible := func(visible bool) {
+		t.Helper()
+		tools, catelogs := HomeView(hank)
+		engines := GetEnabledSearchEngines(hank)
+		// 默认数据里带了百度 / Bing / Google 共享引擎，这里只看管理员新建的这一条
+		engineFound := false
+		for _, engine := range engines {
+			if engine.Id == int(engineID) {
+				engineFound = true
+			}
+		}
+		if visible {
+			if len(tools) != 1 || tools[0].Id != int(toolID) {
+				t.Fatalf("共享后普通用户应看到工具，实际 %v", toolIds(tools))
+			}
+			if len(catelogs) != 1 || catelogs[0].Id != cate.Id {
+				t.Fatalf("共享后普通用户应看到分类，实际 %+v", catelogs)
+			}
+			if !engineFound {
+				t.Fatalf("共享后普通用户应看到引擎，实际 %+v", engines)
+			}
+			return
+		}
+		if len(tools) != 0 || len(catelogs) != 0 || engineFound {
+			t.Fatalf("未共享时普通用户不应看到内容，实际工具 %v 分类 %+v 引擎 %+v", toolIds(tools), catelogs, engines)
+		}
+	}
+
+	// 默认不共享：普通用户什么都看不到，管理员自己能看到
+	assertVisible(false)
+	if tools, catelogs := HomeView(admin); len(tools) != 1 || len(catelogs) != 1 {
+		t.Fatalf("管理员应始终看到自己的内容，实际工具 %v 分类 %+v", toolIds(tools), catelogs)
+	}
+
+	// 共享：归属变为「共享」（0）
+	if err := SetCatelogShared(admin, cate.Id, true); err != nil {
+		t.Fatalf("共享分类失败: %v", err)
+	}
+	if err := SetToolShared(admin, int(toolID), true); err != nil {
+		t.Fatalf("共享工具失败: %v", err)
+	}
+	if err := SetSearchEngineShared(admin, int(engineID), true); err != nil {
+		t.Fatalf("共享搜索引擎失败: %v", err)
+	}
+	if got, _ := getCatelogById(cate.Id); got.OwnerId != types.OwnerShared {
+		t.Fatalf("共享后分类归属应为共享: %+v", got)
+	}
+	if got, _ := GetTool(int(toolID)); got.OwnerId != types.OwnerShared {
+		t.Fatalf("共享后工具归属应为共享: %+v", got)
+	}
+	if got, _ := GetSearchEngineById(int(engineID)); got.OwnerId != types.OwnerShared {
+		t.Fatalf("共享后引擎归属应为共享: %+v", got)
+	}
+	assertVisible(true)
+
+	// 普通用户看到后留下的个人配置
+	if err := UpdateUserToolsSort(hank, []types.UpdateUserToolsSortDto{{Id: int(toolID), Sort: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateUserCatelogsSort(hank, []types.UpdateCatelogsSortDto{{Id: cate.Id, Sort: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateUserSearchEnginesSort(hank, []types.UpdateUserSearchEnginesSortDto{{Id: int(engineID), Sort: 1}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 取消共享：归属回到管理员，普通用户不再可见
+	if err := SetCatelogShared(admin, cate.Id, false); err != nil {
+		t.Fatalf("取消共享分类失败: %v", err)
+	}
+	if err := SetToolShared(admin, int(toolID), false); err != nil {
+		t.Fatalf("取消共享工具失败: %v", err)
+	}
+	if err := SetSearchEngineShared(admin, int(engineID), false); err != nil {
+		t.Fatalf("取消共享搜索引擎失败: %v", err)
+	}
+	if got, _ := getCatelogById(cate.Id); got.OwnerId != adminID {
+		t.Fatalf("取消共享后分类归属应回到管理员: %+v", got)
+	}
+	if got, _ := GetTool(int(toolID)); got.OwnerId != adminID {
+		t.Fatalf("取消共享后工具归属应回到管理员: %+v", got)
+	}
+	if got, _ := GetSearchEngineById(int(engineID)); got.OwnerId != adminID {
+		t.Fatalf("取消共享后引擎归属应回到管理员: %+v", got)
+	}
+	assertVisible(false)
+
+	// 普通用户对这个分类 / 工具 / 引擎的个人配置应被清理
+	counts := []struct {
+		label string
+		sql   string
+		args  []any
+	}{
+		{"工具排序", `SELECT COUNT(*) FROM nav_user_tool WHERE tool_id = ? AND user_id = ?;`, []any{int(toolID), user.Id}},
+		{"分类顺序", `SELECT COUNT(*) FROM nav_user_catelog WHERE catelog_id = ? AND user_id = ?;`, []any{cate.Id, user.Id}},
+		{"引擎顺序", `SELECT COUNT(*) FROM nav_user_search_engine WHERE search_engine_id = ? AND user_id = ?;`, []any{int(engineID), user.Id}},
+	}
+	for _, item := range counts {
+		var count int
+		if err := database.DB.QueryRow(item.sql, item.args...).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("取消共享后普通用户的%s应被清理，实际剩 %d 条", item.label, count)
+		}
+	}
+
+	// 重新共享：普通用户能看到，但旧的个人顺序不会复活
+	if err := SetToolShared(admin, int(toolID), true); err != nil {
+		t.Fatalf("重新共享工具失败: %v", err)
+	}
+	if tools, _ := HomeView(hank); len(tools) != 1 || tools[0].UserSort != 0 {
+		t.Fatalf("重新共享后不应恢复旧的个人排序，实际 %+v", tools)
+	}
+
+	// 只有管理员能切换共享，且只能切换共享记录或自己的记录
+	if err := SetToolShared(hank, int(toolID), false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("普通用户不能取消共享，实际 %v", err)
+	}
+	if err := SetCatelogShared(hank, cate.Id, false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("普通用户不能取消共享分类，实际 %v", err)
+	}
+	if err := SetSearchEngineShared(hank, int(engineID), true); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("普通用户不能共享搜索引擎，实际 %v", err)
+	}
+	hankTool, err := AddTool(hank, types.AddToolDto{Name: "hank 的", Url: "https://hank.example.com", Sort: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetToolShared(admin, int(hankTool), true); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("管理员不能把其他用户的私有工具改为共享，实际 %v", err)
+	}
+	if got, _ := GetTool(int(hankTool)); got.OwnerId != user.Id {
+		t.Fatalf("被拒绝后工具的归属不应变化: %+v", got)
 	}
 }

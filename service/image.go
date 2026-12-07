@@ -174,8 +174,10 @@ func RemoveCachedImgIfUnused(uid int, rawUrl string) {
 	}
 	// 只看同一数据目录里的工具（uid 对应的归属）：别人的工具用的是他自己目录里的缓存
 	var count int
-	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_table WHERE owner_id = ? AND logo = ?;`,
-		ownerIDOfDir(uid), rawUrl).Scan(&count); err != nil {
+	ownerCond, ownerArgs := ownerInDirSql(uid)
+	args := append(ownerArgs, rawUrl)
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_table WHERE `+ownerCond+` AND logo = ?;`,
+		args...).Scan(&count); err != nil {
 		utils.CheckErr(err)
 		return
 	}

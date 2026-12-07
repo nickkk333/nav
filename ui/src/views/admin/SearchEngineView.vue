@@ -6,7 +6,7 @@
           <span class="card-header-title">{{ `当前共 ${engines.length} 条` }}</span>
           <span class="card-header-tip">
             {{ isAdmin
-              ? '管理员维护的共享搜索引擎中「启用」的对所有用户可见；普通用户自己的引擎只有自己可见'
+              ? '你新增的搜索引擎默认只有自己可见，在操作列点「共享」后归属变为「共享」；对所有用户可见还需要「启用」'
               : '共享搜索引擎由管理员维护，只有自己添加的引擎可以修改、删除' }}
           </span>
         </div>
@@ -70,10 +70,18 @@
           />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="150" :fixed="isMobile ? false : 'right'">
+      <el-table-column label="操作" width="200" :fixed="isMobile ? false : 'right'">
         <template #default="{ row }">
           <template v-if="canEditRow(row)">
             <el-button link type="primary" @click="openEdit(row)">修改</el-button>
+            <el-button
+              v-if="canToggleShared(row)"
+              link
+              :type="row.ownerId === 0 ? 'warning' : 'primary'"
+              @click="handleToggleShared(row)"
+            >
+              {{ row.ownerId === 0 ? '不共享' : '共享' }}
+            </el-button>
             <el-popconfirm :title="`确定要删除 ${row.name} 吗？`" @confirm="handleDelete(row.id)">
               <template #reference>
                 <el-button link type="danger">删除</el-button>
@@ -160,6 +168,7 @@ import {
   fetchGetAllSearchEngines,
   fetchGetUrlInfo,
   fetchSaveSearchEngineLogo,
+  fetchSetSearchEngineShared,
   fetchUpdateSearchEngine,
   fetchUpdateUserSearchEnginesSort,
   showApiError,
@@ -232,6 +241,10 @@ const form = reactive<EngineForm>(createEmptyForm())
 
 /** 某一行是否可编辑 / 删除：管理员可以管理全部，普通用户只能管理自己的 */
 const canEditRow = (row: SearchEngine) => auth.canManage(row.ownerId)
+
+/** 某一行是否可以切换「共享 / 不共享」：只有管理员，且只能是自己维护的内容（共享的或归自己的） */
+const canToggleShared = (row: SearchEngine) =>
+  isAdmin.value && (row.ownerId === 0 || row.ownerId === auth.user?.id)
 
 /** 某一行是否可以排进个人顺序：共享引擎 + 自己的引擎（管理员视角下其他人的引擎保持默认顺序） */
 const canReorderRow = (row: SearchEngine) => row.ownerId === 0 || row.ownerId === auth.user?.id
@@ -490,6 +503,21 @@ const handleDelete = async (id: number) => {
     ElMessage.success('删除成功!')
   } catch (error) {
     showApiWarning(error, '删除失败')
+  } finally {
+    await loadEngines()
+  }
+}
+
+/** 共享 / 不共享：共享后归属变为「共享」；不共享后归属回到自己，普通用户看不到 */
+const handleToggleShared = async (row: SearchEngine) => {
+  const shared = row.ownerId !== 0
+  try {
+    await fetchSetSearchEngineShared(row.id, shared)
+    // 首页可用的引擎列表变了，清掉本地缓存
+    clearSearchEngineCache()
+    ElMessage.success(shared ? '已共享，启用后所有用户可用' : '已取消共享，只有你自己可用')
+  } catch (error) {
+    showApiWarning(error, '设置共享失败')
   } finally {
     await loadEngines()
   }

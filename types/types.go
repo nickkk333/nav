@@ -51,7 +51,8 @@ type Token struct {
 	OwnerName string `json:"ownerName"`
 }
 
-// OwnerShared 共享数据的归属值：admin 维护、所有用户可见的工具 / 分类 / 搜索引擎
+// OwnerShared 共享数据的归属值：所有用户可见的公共工具 / 分类 / 搜索引擎。
+// 新建数据（包括管理员新增的）默认归创建者自己，由管理员在操作列「共享」后才变成 0
 const OwnerShared = 0
 
 // 用户角色：管理员（只有一个，可以管理全部数据与用户）/ 普通用户（只能管理自己的数据）
@@ -67,11 +68,8 @@ type Actor struct {
 	IsAdmin bool
 }
 
-// OwnerID 新建数据的归属：admin 维护的是全站共享数据（0），普通用户新建的是自己的私有数据
+// OwnerID 新建数据的归属：默认归创建者自己（管理员新增的内容也是私有的，需要手动「共享」给所有用户）
 func (a Actor) OwnerID() int {
-	if a.IsAdmin {
-		return OwnerShared
-	}
 	return a.UserID
 }
 

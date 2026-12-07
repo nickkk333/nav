@@ -102,13 +102,7 @@ func TestImportToolsMergesCatelogsByName(t *testing.T) {
 
 	adminID := database.AdminID()
 	admin := types.Actor{UserID: adminID, IsAdmin: true}
-	if err := AddCatelog(admin, types.AddCatelogDto{Name: "置顶", Sort: -1}); err != nil {
-		t.Fatalf("添加共享分类失败: %v", err)
-	}
-	shared, ok := getCatelogWhere(`name = ? AND owner_id = 0`, "置顶")
-	if !ok {
-		t.Fatal("共享分类应已创建")
-	}
+	shared := addSharedCatelog(t, admin, "置顶", -1)
 	user, err := CreateUser("bob")
 	if err != nil {
 		t.Fatal(err)

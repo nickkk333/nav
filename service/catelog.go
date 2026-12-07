@@ -79,7 +79,7 @@ func GetAdminCatelogs(actor types.Actor) []types.Catelog {
 	return applyUserCatelogOrder(actor, getVisibleCatelogs(actor, actor.IsAdmin))
 }
 
-// GetHomeCatelogs 首页的分类标签：共享的（未隐藏的）加上自己的；管理员只有共享的。
+// GetHomeCatelogs 首页的分类标签：共享的（未隐藏的）加上自己的，管理员也一样。
 // 顺序同样按当前用户的个人顺序。
 func GetHomeCatelogs(actor types.Actor) []types.Catelog {
 	return applyUserCatelogOrder(actor, getVisibleCatelogs(actor, false))
@@ -164,20 +164,15 @@ func getVisibleCatelogs(actor types.Actor, includeAll bool) []types.Catelog {
 	if includeAll {
 		return GetAllCatelogs()
 	}
-	if actor.IsAdmin {
-		return queryCatelogs(`c.owner_id = 0 AND IFNULL(c."hide", 0) = 0`)
-	}
 	return queryCatelogs(`(c.owner_id = ?) OR (c.owner_id = 0 AND IFNULL(c."hide", 0) = 0)`, actor.UserID)
 }
 
-// catelogNameTaken 同一范围内是否已有同名分类：普通用户的范围是「共享的 + 自己的」，管理员的范围是共享分类
+// catelogNameTaken 同一范围内是否已有同名分类：范围是「共享的 + 自己的」，
+// 管理员自己也一样（管理员新增的分类默认归自己，只有「共享」后才是全站分类）
 func catelogNameTaken(actor types.Actor, name string, excludeID int) bool {
-	where := `(c.name = ? AND c.id <> ? AND c.owner_id = 0)`
-	args := []any{name, excludeID}
-	if !actor.IsAdmin {
-		where += ` OR (c.name = ? AND c.id <> ? AND c.owner_id = ?)`
-		args = append(args, name, excludeID, actor.UserID)
-	}
+	where := `(c.name = ? AND c.id <> ? AND c.owner_id = 0)
+		OR (c.name = ? AND c.id <> ? AND c.owner_id = ?)`
+	args := []any{name, excludeID, name, excludeID, actor.UserID}
 	var count int
 	err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_catelog c WHERE `+where+`;`, args...).Scan(&count)
 	if err != nil {
@@ -242,7 +237,8 @@ func UpdateCatelog(actor types.Actor, data types.UpdateCatelogDto) error {
 	return utils.CheckErr(tx.Commit())
 }
 
-// AddCatelog 新增分类：归属为当前用户（管理员新增的是全站共享的分类），同一范围内不能重名；
+// AddCatelog 新增分类：归属为当前用户（管理员新增的默认也是私有的，需要手动「共享」才全站可见），
+// 同一范围内不能重名；
 // 「隐藏」只有管理员能设置。
 // 排序规则：-1（默认）或负数排到最后；0 或留空排到最前；正数插入到该序号位置，
 // 落位完成后把该归属下所有分类的排序值重排成从 1 开始依次递增
@@ -370,6 +366,50 @@ func DeleteCatelog(actor types.Actor, id int) error {
 		RemoveToolLogoIfUnused(uid, tool.Logo, tool.LogoName)
 	}
 	return nil
+}
+
+// SetCatelogShared 管理员把自己的分类设为共享（归属改为「共享」，所有用户可见）或取消共享（归属回到自己）。
+// 只改变分类本身：分类下的工具按各自归属处理（共享的工具在未共享的分类里，其他用户会看到「未分类」）。
+// 取消共享时清掉其他用户对这个分类的个人顺序，避免以后重新共享时旧顺序复活。
+func SetCatelogShared(actor types.Actor, id int, shared bool) error {
+	if !actor.IsAdmin {
+		return ErrForbidden
+	}
+	cate, ok := getCatelogById(id)
+	if !ok {
+		return fmt.Errorf("分类不存在")
+	}
+	if cate.OwnerId != types.OwnerShared && cate.OwnerId != actor.UserID {
+		return ErrForbidden
+	}
+	ownerID := actor.UserID
+	if shared {
+		ownerID = types.OwnerShared
+	}
+	if cate.OwnerId == ownerID {
+		return nil
+	}
+	tx, err := database.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`UPDATE nav_catelog SET owner_id = ? WHERE id = ?;`, ownerID, id); err != nil {
+		return utils.CheckErr(err)
+	}
+	if !shared {
+		if _, err = tx.Exec(`DELETE FROM nav_user_catelog WHERE catelog_id = ? AND user_id <> ?;`, id, actor.UserID); err != nil {
+			return utils.CheckErr(err)
+		}
+	}
+	// 归属变了，两个归属下的分类排序值各自重排，保持从 1 连续
+	if err = renumberCatelogs(tx, cate.OwnerId); err != nil {
+		return utils.CheckErr(err)
+	}
+	if err = renumberCatelogs(tx, ownerID); err != nil {
+		return utils.CheckErr(err)
+	}
+	return utils.CheckErr(tx.Commit())
 }
 
 // placeholders 生成 n 个逗号分隔的占位符

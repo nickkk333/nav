@@ -41,7 +41,7 @@ export const useAuthStore = defineStore('auth', () => {
     window.localStorage.removeItem('_user')
   }
 
-  /** 是否可管理某条数据：管理员可以管理全部，普通用户只能管理自己的（归属 0 是管理员共享的） */
+  /** 是否可管理某条数据：管理员可以管理全部，普通用户只能管理自己的（归属 0 是共享数据） */
   const canManage = (ownerId: number) => isAdmin.value || ownerId === user.value?.id
 
   return { user, loaded, isAdmin, load, setUser, reset, canManage }

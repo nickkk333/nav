@@ -199,6 +199,8 @@ func main() {
 			admin.GET("/urlInfo", handler.GetUrlInfoHandler)
 			admin.DELETE("/tool/:id", handler.DeleteToolHandler)
 			admin.PUT("/tool/:id", handler.UpdateToolHandler)
+			// 设置归属：共享（所有用户可见）或取消共享（归到管理员自己名下），只有管理员可用
+			admin.PUT("/tool/:id/shared", handler.SetToolSharedHandler)
 			// 给工具上传本地图标（表单字段名为 file）：图片按工具名称命名保存到所属用户的数据目录（images）
 			admin.POST("/tool/:id/logo", handler.UploadToolLogoHandler)
 			admin.PUT("/tools/sort", handler.UpdateToolsSortHandler)
@@ -206,6 +208,7 @@ func main() {
 			admin.POST("/catelog", handler.AddCatelogHandler)
 			admin.DELETE("/catelog/:id", handler.DeleteCatelogHandler)
 			admin.PUT("/catelog/:id", handler.UpdateCatelogHandler)
+			admin.PUT("/catelog/:id/shared", handler.SetCatelogSharedHandler)
 			admin.PUT("/catelogs/sort", handler.UpdateCatelogsSortHandler)
 
 			// 搜索引擎管理路由
@@ -213,6 +216,7 @@ func main() {
 			admin.POST("/searchEngine", handler.AddSearchEngineHandler)
 			admin.POST("/searchEngine/logo", handler.SaveSearchEngineLogoHandler)
 			admin.PUT("/searchEngine/:id", handler.UpdateSearchEngineHandler)
+			admin.PUT("/searchEngine/:id/shared", handler.SetSearchEngineSharedHandler)
 			admin.DELETE("/searchEngine/:id", handler.DeleteSearchEngineHandler)
 			admin.PUT("/searchEngines/sort", handler.UpdateSearchEngineSortHandler)
 		}
