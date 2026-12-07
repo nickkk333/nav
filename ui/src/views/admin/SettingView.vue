@@ -9,7 +9,7 @@
         </el-form-item>
         <el-form-item label="密码" prop="password">
           <el-input v-model="userForm.password" type="password" show-password placeholder="请输入新密码" />
-          <div v-if="!isAdmin" class="form-tip">修改密码不影响你的唯一识别码与已生成的 API Token</div>
+          <div class="form-tip">修改密码不影响你的唯一识别码与已生成的 API Token；提交后会自动退出登录，请用新密码重新登录</div>
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="requestLoading" @click="handleUpdateUser">提交</el-button>
@@ -162,9 +162,10 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
-import { fetchGetAllSearchEngines, fetchUpdateSetting, fetchUpdateSiteConfig, fetchUpdateUser, fetchUploadImage, showApiError, showApiWarning } from '../../api'
+import { fetchGetAllSearchEngines, fetchUpdateSetting, fetchUpdateSiteConfig, fetchUpdateUser, fetchUploadImage, logout, showApiError, showApiWarning } from '../../api'
 import { useAdminStore } from '../../stores/admin'
 import { useAuthStore } from '../../stores/auth'
 import ImageUploader from '../../components/ImageUploader.vue'
@@ -208,6 +209,7 @@ const defaultSettingForm = () => ({
 })
 
 const auth = useAuthStore()
+const router = useRouter()
 const isAdmin = computed(() => auth.isAdmin)
 const adminStore = useAdminStore()
 const loading = computed(() => adminStore.loading)
@@ -310,6 +312,21 @@ const reload = async () => {
   }
 }
 
+/** 退出登录并回到登录页：密码改了之后旧登录态不再代表用户的意思，统一要求重新登录 */
+const logoutToLogin = async () => {
+  try {
+    // 让服务端清掉图片 / 附件鉴权用的 Cookie
+    await logout()
+  } catch {
+    // 网络异常也照常清掉本地登录态
+  }
+  localStorage.removeItem('_token')
+  localStorage.removeItem('_user')
+  adminStore.reset()
+  auth.reset()
+  await router.replace('/login')
+}
+
 const handleUpdateUser = async () => {
   const valid = await userFormRef.value?.validate().catch(() => false)
   if (!valid) {
@@ -322,17 +339,14 @@ const handleUpdateUser = async () => {
       name: userForm.name,
       password: userForm.password,
     })
-    ElMessage.success('修改成功!')
     userForm.password = ''
-    if (isAdmin.value) {
-      // 管理员改了用户名后同步到本地登录信息
-      await auth.load(true)
-    }
+    ElMessage.success('密码已修改，请用新密码重新登录')
+    // 密码提交立即生效：直接退出当前登录态，回到登录页
+    await logoutToLogin()
   } catch (error) {
     showApiWarning(error, '修改失败')
   } finally {
     requestLoading.value = false
-    await reload()
   }
 }
 
