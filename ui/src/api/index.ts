@@ -203,13 +203,13 @@ export const fetchSetToolShowInDefault = async (id: number, showInDefault: boole
   return data
 }
 
-/** 导出全部数据（工具、分类、搜索引擎、api token），图标只导出图标网址（工具的图片名与搜索引擎的图标不导出） */
+/** 导出数据：管理员导出所有用户与共享的工具/分类/搜索引擎，普通用户只导出自己的；备份带导出者标识（用户名称） */
 export const fetchExportAll = async (): Promise<BackupData> => {
   const { data } = await http.get<ApiResult<BackupData>>('/admin/exportAll')
   return data.data
 }
 
-/** 导入全部数据（工具、分类、搜索引擎、api token），导入后服务端会自动获取图标 */
+/** 导入数据：只能导入自己（普通用户）或管理员导出的备份，相同的数据跳过，只新增备份里没有的内容 */
 export const fetchImportAll = async (payload: BackupData): Promise<ApiResult<BackupImportResult>> => {
   const { data } = await http.post<ApiResult<BackupImportResult>>('/admin/importAll', payload)
   return data

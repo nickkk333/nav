@@ -28,22 +28,21 @@
           </template>
         </div>
         <div class="card-header-right">
-          <el-select v-if="isAdmin" v-model="ownerFilter" class="filter-select" placeholder="归属筛选" clearable>
-            <el-option label="共享" value="shared" />
-            <el-option v-for="u in otherUsers" :key="u.id" :label="u.name" :value="String(u.id)" />
+          <el-select v-model="ownerFilter" class="filter-select" placeholder="归属筛选" clearable>
+            <el-option v-for="opt in ownerFilterOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
           <el-select v-model="catelogName" class="filter-select" placeholder="分类筛选" clearable>
-            <el-option v-for="opt in catelogOptions" :key="opt.value" :label="opt.label" :value="opt.label" />
+            <el-option v-for="name in catelogFilterOptions" :key="name" :label="name" :value="name" />
           </el-select>
           <el-input v-model="searchString" class="filter-input" placeholder="搜索名称/描述" clearable />
           <el-button type="primary" :icon="Plus" @click="openAdd">添加</el-button>
           <el-button :icon="Refresh" @click="reload">刷新</el-button>
-          <el-tooltip content="导入备份文件（工具/搜索引擎同 id 覆盖；便签与现有内容合并，不会替换）；导入的内容归到自己的数据范围" placement="top">
+          <el-tooltip content="导入备份文件：只能导入自己导出的数据（管理员只能导入管理员导出的）；相同的数据跳过，只新增备份里没有的内容" placement="top">
             <el-upload accept=".json" :show-file-list="false" :before-upload="handleImportFile">
               <el-button :icon="Upload" :loading="importLoading">导入</el-button>
             </el-upload>
           </el-tooltip>
-          <el-tooltip content="导出当前用户的数据（工具、分类、搜索引擎），图标只导出图标网址，导入后按网址重新获取" placement="top">
+          <el-tooltip content="导出当前用户的数据：管理员导出所有用户与共享的工具/分类/搜索引擎，普通用户只导出自己的（不含共享）；图标只导出图标网址" placement="top">
             <el-button :icon="Download" @click="handleExport">导出</el-button>
           </el-tooltip>
           <TableColumnSettings table-key="tools" :columns="toolColumns" />
@@ -104,7 +103,7 @@
             :disabled="!canEditRow(row)"
             @update:model-value="(value: number | undefined) => onCatelogChange(row, value)"
           >
-            <el-option v-for="opt in catelogOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+            <el-option v-for="opt in catelogOptionsForRow(row)" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
         </template>
       </el-table-column>
@@ -321,7 +320,7 @@
       </el-form-item>
       <el-form-item label="分类" prop="catelogId">
         <el-select v-model="addForm.catelogId" placeholder="请选择分类" style="width: 100%">
-          <el-option v-for="opt in catelogOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          <el-option v-for="opt in myCatelogOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
       </el-form-item>
       <el-form-item label="描述" prop="desc">
@@ -454,11 +453,23 @@ const store = computed(() => adminStore.store)
 const loading = computed(() => adminStore.loading)
 const allTools = computed<Tool[]>(() => store.value.tools ?? [])
 const catelogs = computed<Catelog[]>(() => store.value.catelogs ?? [])
-const catelogOptions = computed(() =>
-  catelogs.value.map((item) => ({ label: item.name, value: item.id }))
+/** 当前用户可用的分类：共享分类 + 自己的分类（新建工具时的分类可选项，与后端允许使用的范围一致） */
+const myCatelogOptions = computed(() =>
+  catelogs.value
+    .filter((item) => item.ownerId === 0 || item.ownerId === auth.user?.id)
+    .map((item) => ({ label: item.name, value: item.id }))
 )
-/** 归属筛选可选的「其他用户」（管理员用；当前用户自己的数据不需要单独筛） */
-const otherUsers = computed(() => (store.value.users ?? []).filter((u) => u.id !== auth.user?.id))
+
+/**
+ * 某一行可选的分类：共享分类 + 该工具归属者的分类。
+ * 管理员编辑其他用户的工具时不会把它挪到自己的私有分类下
+ */
+const catelogOptionsForRow = (row: Tool) => {
+  const ownerID = row.ownerId || auth.user?.id || 0
+  return catelogs.value
+    .filter((item) => item.ownerId === 0 || item.ownerId === ownerID)
+    .map((item) => ({ label: item.name, value: item.id }))
+}
 
 /** 某一行是否可编辑 / 删除：管理员可以管理全部，普通用户只能管理自己的（共享内容是只读的） */
 const canEditRow = (row: Tool) => auth.canManage(row.ownerId)
@@ -588,21 +599,92 @@ const rowOrderMap = computed(() => {
   return map
 })
 
-const filteredTools = computed(() =>
+/** 行是否匹配搜索词 */
+const matchSearch = (item: Tool) =>
+  !searchString.value.trim() ||
+  multiSearch(item.name, searchString.value) ||
+  multiSearch(item.desc, searchString.value)
+
+/** 行是否匹配归属筛选 */
+const matchOwner = (item: Tool) =>
+  !ownerFilter.value ||
+  (ownerFilter.value === 'shared' ? item.ownerId === 0 : String(item.ownerId) === ownerFilter.value)
+
+/** 行是否匹配分类筛选（按分类名称：不同用户下的同名分类会一起显示） */
+const matchCatelog = (item: Tool) => !catelogName.value || item.catelog === catelogName.value
+
+/** 搜索后的结果：两个筛选的可选项都从这批结果里取 */
+const searchMatchedTools = computed(() =>
   // 订阅拼音分包就绪状态：分包加载完自动重算，补上拼音匹配结果（见 utils/match.ts）
-  (void pinyinReady.value,
-  sortedTools.value.filter((item) => {
-    const matchSearch =
-      !searchString.value.trim() ||
-      multiSearch(item.name, searchString.value) ||
-      multiSearch(item.desc, searchString.value)
-    const matchCatelog = !catelogName.value || item.catelog === catelogName.value
-    const matchOwner =
-      !ownerFilter.value ||
-      (ownerFilter.value === 'shared' ? item.ownerId === 0 : String(item.ownerId) === ownerFilter.value)
-    return matchSearch && matchCatelog && matchOwner
-  }))
+  (void pinyinReady.value, sortedTools.value.filter(matchSearch))
 )
+
+/** 归属筛选后的结果：分类筛选项从这里取（选中归属后，分类只显示这批结果里的） */
+const ownerMatchedTools = computed(() => searchMatchedTools.value.filter(matchOwner))
+
+/** 分类筛选后的结果：归属筛选项从这里取（选中分类后，归属只显示这批结果里的） */
+const catelogMatchedTools = computed(() => searchMatchedTools.value.filter(matchCatelog))
+
+/**
+ * 分类筛选的可选项：按分类名称去重（不同用户下可能有重名分类，只显示一次），
+ * 只列出当前归属筛选结果里出现过的分类
+ */
+const catelogFilterOptions = computed(() => {
+  const names = new Set<string>()
+  ownerMatchedTools.value.forEach((item) => {
+    const name = String(item.catelog ?? '').trim()
+    if (name) {
+      names.add(name)
+    }
+  })
+  return [...names]
+})
+
+/**
+ * 归属筛选的可选项：从当前分类筛选结果里取，共享在前，之后按用户 id 排列。
+ * 管理员可以筛选「共享 + 自己 + 其他用户」；普通用户只有「共享 + 自己」。
+ */
+const ownerFilterOptions = computed(() => {
+  const owners = new Map<number, string>()
+  let hasShared = false
+  catelogMatchedTools.value.forEach((item) => {
+    if (item.ownerId === 0) {
+      hasShared = true
+      return
+    }
+    // 普通用户只能筛选共享和自己的数据（后端下发的也只有这两类）
+    if (!isAdmin.value && item.ownerId !== auth.user?.id) {
+      return
+    }
+    if (!owners.has(item.ownerId)) {
+      owners.set(item.ownerId, item.ownerName || `用户 ${item.ownerId}`)
+    }
+  })
+  const options: { label: string; value: string }[] = []
+  if (hasShared) {
+    options.push({ label: '共享', value: 'shared' })
+  }
+  ;[...owners.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .forEach(([id, name]) => options.push({ label: name, value: String(id) }))
+  return options
+})
+
+const filteredTools = computed(() =>
+  searchMatchedTools.value.filter((item) => matchOwner(item) && matchCatelog(item))
+)
+
+// 选中一个筛选后，另一个只从已筛选的结果里选：原来选中的值不在新选项里时清掉，避免出现空列表
+watch(ownerFilterOptions, (options) => {
+  if (ownerFilter.value && !options.some((opt) => opt.value === ownerFilter.value)) {
+    ownerFilter.value = ''
+  }
+})
+watch(catelogFilterOptions, (options) => {
+  if (catelogName.value && !options.includes(catelogName.value)) {
+    catelogName.value = ''
+  }
+})
 
 const pagedData = computed(() => {
   const start = (page.value - 1) * pageSize.value
@@ -1091,6 +1173,9 @@ const normalizeBackup = (raw: unknown): BackupData | null => {
   const data = raw as Partial<BackupData>
   const backup: BackupData = {
     version: data.version ?? 1,
+    // 导出者标识：后端据此校验只能导入自己（普通用户）或管理员导出的数据，必须原样带回
+    exportedBy: data.exportedBy,
+    exportedByRole: data.exportedByRole,
     exportedAt: data.exportedAt,
     tools: Array.isArray(data.tools) ? data.tools : [],
     catelogs: Array.isArray(data.catelogs) ? data.catelogs : [],
@@ -1125,7 +1210,7 @@ const handleImportFile = (file: UploadRawFile) => {
       const res = await fetchImportAll(payload)
       const counts = res.data
       ElMessage.success(
-        `导入成功：工具 ${counts?.tools ?? 0} 条、分类 ${counts?.catelogs ?? 0} 条、搜索引擎 ${counts?.searchEngines ?? 0} 条（与现有合并，重复跳过），便签保留当前内容（导入内容可在「历史版本」找回）；图标会在后台按网址重新抓取并保存到数据目录`
+        `导入成功：新增工具 ${counts?.tools ?? 0} 条、分类 ${counts?.catelogs ?? 0} 条、搜索引擎 ${counts?.searchEngines ?? 0} 条，跳过已有数据 ${counts?.skipped ?? 0} 条；图标会在后台按网址重新抓取并保存到数据目录`
       )
     } catch (error) {
       showApiWarning(error, '导入失败')

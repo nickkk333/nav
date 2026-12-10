@@ -175,7 +175,8 @@ func main() {
 			admin.GET("/exportTools", handler.ExportToolsHandler)
 			admin.POST("/importTools", handler.ImportToolsHandler)
 
-			// 导入导出：工具、分类、搜索引擎与便签（导入到当前用户的数据范围，API Token 不参与）
+			// 导入导出：工具、分类、搜索引擎与便签（备份带导出者用户名：管理员导出全部用户与共享的数据、
+			// 普通用户只导出自己的；导入只能导入自己导出的备份，API Token 不参与）
 			admin.GET("/exportAll", handler.ExportAllHandler)
 			admin.POST("/importAll", handler.ImportAllHandler)
 

@@ -263,13 +263,21 @@ components:
 
     BackupData:
       description: >-
-        导入导出的备份数据，包含所有工具、分类、搜索引擎与 api token。
-        图标只保存网址（不含图片内容），导入后服务端会按网址自动获取图片
+        导入导出的备份数据，包含工具、分类、搜索引擎与便签（API Token 不参与导入导出）。
+        备份带导出者的用户名与角色（用户名称标识）：管理员导出所有用户与共享的数据，
+        普通用户只导出自己的数据（不含共享）；导入时只能导入自己导出的备份
+        （管理员只能导入管理员导出的备份）。图标只保存网址（不含图片内容），导入后服务端会按网址自动获取图片
       type: object
       properties:
         version:
           type: integer
-          description: 备份文件格式版本，当前为 1
+          description: 备份文件格式版本，当前为 7
+        exportedBy:
+          type: string
+          description: 导出该备份的用户名（用户名称标识），导入时据此校验数据归属
+        exportedByRole:
+          type: string
+          description: 导出该备份的用户角色（admin / user）
         exportedAt:
           type: string
           description: 导出时间（RFC3339）
@@ -285,10 +293,14 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SearchEngine"
-        apiTokens:
+        memo:
+          type: object
+          description: 当前用户的便签
+        memoVersions:
           type: array
+          description: 当前用户的便签历史版本
           items:
-            $ref: "#/components/schemas/ApiToken"
+            type: object
 
     StandardResponse:
       type: object
@@ -428,8 +440,10 @@ paths:
 
   /api/admin/exportTools:
     get:
-      summary: 导出所有工具（兼容旧接口，仅工具）
-      description: 只导出工具列表，完整备份请使用 GET /api/admin/exportAll
+      summary: 导出范围内的工具（兼容旧接口，仅工具）
+      description: >-
+        只导出工具列表：管理员导出全部用户与共享的工具，普通用户只导出自己的工具；
+        返回的列表不带备份的导出者标识，完整备份请使用 GET /api/admin/exportAll
       security:
         - BearerAuth: []
       responses:
@@ -449,10 +463,12 @@ paths:
 
   /api/admin/importTools:
     post:
-      summary: 导入工具列表（兼容旧接口，仅工具）
+      summary: 导入备份里的工具（兼容旧接口，仅工具）
       description: >-
-        只导入工具（同 id 覆盖，未出现在请求里的工具保持不动），不会改动分类、搜索引擎与 api token，
-        完整备份请使用 POST /api/admin/importAll
+        只导入备份里的工具，不会改动分类、搜索引擎与便签，完整备份请使用 POST /api/admin/importAll。
+        请求体与 importAll 相同，必须带导出者标识（exportedBy / exportedByRole）：
+        普通用户只能导入自己导出的备份，管理员只能导入管理员导出的备份；
+        「归属 + 名称 + 网址」都相同的工具视为已有数据跳过，只新增不同的内容
       security:
         - BearerAuth: []
       requestBody:
@@ -460,9 +476,7 @@ paths:
         content:
           application/json:
             schema:
-              type: array
-              items:
-                $ref: "#/components/schemas/Tool"
+              $ref: "#/components/schemas/BackupData"
       responses:
         "200":
           description: 导入成功
@@ -473,10 +487,12 @@ paths:
 
   /api/admin/exportAll:
     get:
-      summary: 导出全部数据（工具、分类、搜索引擎、API Token）
+      summary: 导出数据（工具、分类、搜索引擎、便签）
       description: >-
-        导出所有工具、分类、搜索引擎与 api token，返回内容可直接作为 POST /api/admin/importAll 的请求体。
-        图标只保存网址（http 外链或本地图片地址），不包含图片内容，导入后由服务端按网址自动获取图片
+        导出当前用户的数据，返回内容可直接作为 POST /api/admin/importAll 的请求体。
+        管理员导出全部用户与共享的工具/分类/搜索引擎（每条数据带归属用户名），
+        普通用户只导出自己的数据（不含共享）。备份文件带导出者用户名与角色（exportedBy / exportedByRole），
+        api token 不参与导出。图标只保存网址（http 外链或本地图片地址），不包含图片内容，导入后由服务端按网址自动获取图片
       security:
         - BearerAuth: []
       responses:
@@ -494,13 +510,16 @@ paths:
 
   /api/admin/importAll:
     post:
-      summary: 导入全部数据（工具、分类、搜索引擎、便签）
+      summary: 导入数据（工具、分类、搜索引擎、便签）
       description: >-
-        导入备份数据：同 id 的工具、搜索引擎与 api token 会被覆盖，分类按名称合并，
-        未出现在备份里的记录保持不动；便签历史版本按内容合并追加（已有的保留，重复的跳过），
-        便签为单文档，当前已有内容时保留现有内容、把导入内容存入便签历史版本；
-        导入完成后服务端会异步按图标网址重新获取图片。
-        同时兼容旧版只包含工具数组的导出文件
+        导入备份数据：只能导入自己导出的备份（普通用户导入自己导出的，管理员只能导入管理员导出的），
+        备份缺少导出者标识时拒绝导入；只新增备份里有、当前没有的内容，
+        工具按「归属 + 名称 + 网址」、分类按「归属 + 名称」、搜索引擎按「归属 + 名称 + 基础网址」
+        判断是否已有，相同的数据跳过、不覆盖现有内容、重复导入不会产生重复记录。
+        管理员导入时按备份里的归属还原（先按用户 id、再按用户名找回用户），共享数据保持共享。
+        便签历史版本按内容合并追加（已有的保留，重复的跳过），便签为单文档，
+        当前已有内容时保留现有内容、把导入内容存入便签历史版本；
+        导入完成后服务端会异步按图标网址重新获取图片
       security:
         - BearerAuth: []
       requestBody:

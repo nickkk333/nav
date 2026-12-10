@@ -57,8 +57,10 @@ func clearAuthCookie(c *gin.Context) {
 	c.SetCookie(utils.AuthCookieName, "", -1, "/", "", false, true)
 }
 
+// ExportToolsHandler 导出范围内的工具（兼容旧接口，只返回工具列表）：管理员导出全部用户与共享的，
+// 普通用户只导出自己的；完整备份请用 ExportAllHandler
 func ExportToolsHandler(c *gin.Context) {
-	tools := service.GetAdminTools(middleware.Actor(c))
+	tools := service.ExportTools(middleware.Actor(c))
 	c.JSON(200, gin.H{
 		"success": true,
 		"message": "导出工具成功",
@@ -67,6 +69,8 @@ func ExportToolsHandler(c *gin.Context) {
 }
 
 // ExportAllHandler 导出当前用户的数据：工具、分类、搜索引擎与便签
+// 导出范围：管理员导出全部用户与共享的数据（每条数据带归属用户名），普通用户只导出自己的数据；
+// 备份文件里带导出者的用户名与角色，导入时只能导入自己导出的备份
 // 图标只导出图标网址：工具的图片名（logoName）与搜索引擎的 logo 都不导出，导入后由服务端按网址重新获取图标
 func ExportAllHandler(c *gin.Context) {
 	c.JSON(200, gin.H{
@@ -76,9 +80,10 @@ func ExportAllHandler(c *gin.Context) {
 	})
 }
 
-// ImportAllHandler 导入备份数据到当前用户的数据范围（工具、分类、搜索引擎与便签）
-// 工具、搜索引擎同 id 的记录会被覆盖，未出现在备份里的记录保持不动；
-// 便签合并导入（保留现有的，备份内容追加，重复的跳过）；导入后服务端会自动获取图片
+// ImportAllHandler 导入备份数据：只能导入当前登录用户自己导出的备份
+// （管理员只能导入管理员导出的全量备份，普通用户只能导入自己导出的备份，见 service.checkBackupExporter）；
+// 只新增备份里有、当前没有的数据，相同的数据（工具按名称 + 网址、分类按名称、搜索引擎按名称 + 基础网址）
+// 一律跳过，不覆盖现有内容，也不会重复导入；导入后服务端会自动获取图片
 // 老备份里的 todos 字段会被忽略（待办功能已移除）
 func ImportAllHandler(c *gin.Context) {
 	var data types.BackupData
@@ -98,29 +103,21 @@ func ImportAllHandler(c *gin.Context) {
 		})
 		return
 	}
-	if err := service.ImportBackupData(middleware.Actor(c), data); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"success":      false,
-			"errorMessage": err.Error(),
-		})
+	result, err := service.ImportBackupData(middleware.Actor(c), data)
+	if err != nil {
+		respondError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{
 		"success": true,
 		"message": "导入数据成功",
-		"data": gin.H{
-			"tools":         len(data.Tools),
-			"catelogs":      len(data.Catelogs),
-			"searchEngines": len(data.SearchEngines),
-			"memoVersions":  len(data.MemoVersions),
-		},
+		"data":    result,
 	})
 }
 
 func ImportToolsHandler(c *gin.Context) {
-	var tools []types.Tool
-	err := c.ShouldBindJSON(&tools)
-	if err != nil {
+	var data types.BackupData
+	if err := c.ShouldBindJSON(&data); err != nil {
 		utils.CheckErr(err)
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success":      false,
@@ -128,12 +125,9 @@ func ImportToolsHandler(c *gin.Context) {
 		})
 		return
 	}
-	// 导入所有工具（兼容旧接口，只处理工具）
-	if err := service.ImportTools(middleware.Actor(c), tools); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"success":      false,
-			"errorMessage": err.Error(),
-		})
+	// 导入工具（兼容旧接口）：同样要求备份里带导出用户标识，普通用户只能导入自己导出的数据
+	if err := service.ImportTools(middleware.Actor(c), data); err != nil {
+		respondError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{

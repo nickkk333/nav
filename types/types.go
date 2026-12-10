@@ -183,6 +183,11 @@ type MemoVersion struct {
 type BackupData struct {
 	// Version 备份文件格式版本
 	Version int `json:"version"`
+	// ExportedBy 导出该备份的用户名（导入导出的数据都带用户名称标识）：
+	// 导入时据此校验归属，管理员只能导入管理员导出的备份，普通用户只能导入自己导出的备份
+	ExportedBy string `json:"exportedBy"`
+	// ExportedByRole 导出该备份的用户角色：admin / user
+	ExportedByRole string `json:"exportedByRole"`
 	// ExportedAt 导出时间（RFC3339）
 	ExportedAt    string         `json:"exportedAt"`
 	Tools         []Tool         `json:"tools"`
@@ -193,6 +198,17 @@ type BackupData struct {
 	// Todos 老备份（格式版本 3 及更早）里的待办数据：待办功能已移除，不导出也不导入，
 	// 保留这个字段只是为了把老备份识别成「有内容的备份」而不是空文件
 	Todos json.RawMessage `json:"todos,omitempty"`
+}
+
+// BackupImportResult 导入结果：实际新增的条数（备份里与现有数据相同的会跳过，不计入）
+type BackupImportResult struct {
+	Tools int `json:"tools"`
+	// Catelogs 新增的分类条数
+	Catelogs      int `json:"catelogs"`
+	SearchEngines int `json:"searchEngines"`
+	MemoVersions  int `json:"memoVersions"`
+	// Skipped 备份里与现有数据相同、被跳过的条数
+	Skipped int `json:"skipped"`
 }
 
 // 网站配置模型

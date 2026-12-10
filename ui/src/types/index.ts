@@ -164,6 +164,10 @@ export interface MemoFile {
 export interface BackupData {
   /** 备份文件格式版本 */
   version: number
+  /** 导出该备份的用户名（用户名称标识）：导入时只能导入自己（普通用户）或管理员导出的数据 */
+  exportedBy?: string
+  /** 导出该备份的用户角色：admin / user */
+  exportedByRole?: string
   /** 导出时间（RFC3339） */
   exportedAt?: string
   tools: Tool[]
@@ -173,12 +177,14 @@ export interface BackupData {
   memoVersions?: MemoVersion[]
 }
 
-/** 导入结果：各类数据导入的条数（api token 不参与导入，故无此项） */
+/** 导入结果：实际新增的条数（与现有数据相同的会跳过） */
 export interface BackupImportResult {
   tools: number
   catelogs: number
   searchEngines: number
   memoVersions?: number
+  /** 备份里与现有数据相同、被跳过的条数 */
+  skipped?: number
 }
 
 export interface ApiResult<T = any> {

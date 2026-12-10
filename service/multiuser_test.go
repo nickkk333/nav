@@ -934,3 +934,255 @@ func TestAdminOwnedContentSharedToggle(t *testing.T) {
 		t.Fatalf("被拒绝后工具的归属不应变化: %+v", got)
 	}
 }
+
+// 分类不能与共享分类重名：管理员自己的私有分类同样不能与共享分类同名（否则共享后会出现同名共享分类）；
+// 不同用户之间可以有同名分类
+func TestCatelogNameUniqueAgainstShared(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminUser, ok := GetUserByID(database.AdminID())
+	if !ok {
+		t.Fatal("管理员账号不存在")
+	}
+	admin := actorOf(adminUser)
+	addSharedCatelog(t, admin, "共享分类", -1)
+
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "共享分类", Sort: -1}); err == nil {
+		t.Fatal("管理员不应创建与共享分类同名的私有分类")
+	}
+	bobUser, err := CreateUser("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob := types.Actor{UserID: bobUser.Id, Name: bobUser.Name}
+	if err := AddCatelog(bob, types.AddCatelogDto{Name: "共享分类", Sort: -1}); err == nil {
+		t.Fatal("普通用户不应创建与共享分类同名的私有分类")
+	}
+
+	// 不同用户之间可以有同名分类
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "私有分类", Sort: -1}); err != nil {
+		t.Fatalf("管理员新增私有分类失败: %v", err)
+	}
+	if err := AddCatelog(bob, types.AddCatelogDto{Name: "私有分类", Sort: -1}); err != nil {
+		t.Fatalf("普通用户应能创建与其他用户同名的私有分类: %v", err)
+	}
+
+	// 改名同样不能与共享分类重名
+	adminCate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, "私有分类", admin.UserID)
+	if !ok {
+		t.Fatal("管理员的私有分类不存在")
+	}
+	if err := UpdateCatelog(admin, types.UpdateCatelogDto{Id: adminCate.Id, Name: "共享分类", Sort: adminCate.Sort}); err == nil {
+		t.Fatal("分类改名不应与共享分类重名")
+	}
+}
+
+// 共享工具时它的分类自动转为共享：分类下其他工具仍归管理员，之后添加的工具归添加者自己；
+// 取消共享工具不会把分类收回（其他用户可能也在用这个分类）
+func TestShareToolSharesCatelog(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminUser, ok := GetUserByID(database.AdminID())
+	if !ok {
+		t.Fatal("管理员账号不存在")
+	}
+	admin := actorOf(adminUser)
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "开发", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	cate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, "开发", admin.UserID)
+	if !ok {
+		t.Fatal("管理员的分类不存在")
+	}
+	firstId, err := AddTool(admin, types.AddToolDto{Name: "A", Url: "https://a.example.com", CatelogId: cate.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondId, err := AddTool(admin, types.AddToolDto{Name: "B", Url: "https://b.example.com", CatelogId: cate.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SetToolShared(admin, int(firstId), true); err != nil {
+		t.Fatalf("共享工具失败: %v", err)
+	}
+	if got, ok := getCatelogById(cate.Id); !ok || got.OwnerId != types.OwnerShared {
+		t.Fatalf("共享工具后分类应转为共享，实际 %+v", got)
+	}
+	if tool, _ := GetTool(int(firstId)); tool.OwnerId != types.OwnerShared {
+		t.Fatalf("共享工具的归属应为共享，实际 %d", tool.OwnerId)
+	}
+	if tool, _ := GetTool(int(secondId)); tool.OwnerId != admin.UserID {
+		t.Fatalf("同一分类下其他工具的归属应仍归管理员，实际 %d", tool.OwnerId)
+	}
+
+	// 管理员在共享分类下继续添加工具：归属是管理员自己，分类归属不变
+	thirdId, err := AddTool(admin, types.AddToolDto{Name: "C", Url: "https://c.example.com", CatelogId: cate.Id})
+	if err != nil {
+		t.Fatalf("在共享分类下添加工具失败: %v", err)
+	}
+	if tool, _ := GetTool(int(thirdId)); tool.OwnerId != admin.UserID {
+		t.Fatalf("管理员新加的工具应归自己，实际 %d", tool.OwnerId)
+	}
+	// 普通用户也可以在共享分类下添加自己的工具（按分类名称选择，与扩展提交方式一致）
+	bobUser, err := CreateUser("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob := types.Actor{UserID: bobUser.Id, Name: bobUser.Name}
+	bobToolId, err := AddTool(bob, types.AddToolDto{Name: "D", Url: "https://d.example.com", Catelog: "开发"})
+	if err != nil {
+		t.Fatalf("普通用户在共享分类下添加工具失败: %v", err)
+	}
+	if tool, _ := GetTool(int(bobToolId)); tool.OwnerId != bob.UserID || tool.CatelogId != cate.Id {
+		t.Fatalf("普通用户的工具应归自己并挂到共享分类: %+v", tool)
+	}
+	if got, _ := getCatelogById(cate.Id); got.OwnerId != types.OwnerShared {
+		t.Fatalf("添加工具不应改变分类归属，实际 %d", got.OwnerId)
+	}
+
+	// 取消共享工具：它是这个共享分类里唯一的共享工具，分类自动取消共享、归属收回管理员
+	if err := SetToolShared(admin, int(firstId), false); err != nil {
+		t.Fatalf("取消共享工具失败: %v", err)
+	}
+	if got, _ := getCatelogById(cate.Id); got.OwnerId != admin.UserID {
+		t.Fatalf("共享分类里没有共享工具时应收回分类，实际 %d", got.OwnerId)
+	}
+	if tool, _ := GetTool(int(firstId)); tool.OwnerId != admin.UserID {
+		t.Fatalf("取消共享后工具应归管理员，实际 %d", tool.OwnerId)
+	}
+	// 其他用户放在共享分类里的工具不受影响
+	if tool, _ := GetTool(int(bobToolId)); tool.OwnerId != bob.UserID {
+		t.Fatalf("其他用户的工具不应因分类收回而改变归属: %+v", tool)
+	}
+}
+
+// 共享分类时，其他用户同名的私有分类合并进来：工具改挂到共享分类，个人顺序转移，同名分类删除
+func TestShareCatelogMergesOtherUsersSameName(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminUser, ok := GetUserByID(database.AdminID())
+	if !ok {
+		t.Fatal("管理员账号不存在")
+	}
+	admin := actorOf(adminUser)
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "开发", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	adminCate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, "开发", admin.UserID)
+	if !ok {
+		t.Fatal("管理员的分类不存在")
+	}
+	adminToolId, err := AddTool(admin, types.AddToolDto{Name: "A", Url: "https://a.example.com", CatelogId: adminCate.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 其他用户也建了同名分类（此时还没有共享分类，允许）
+	bobUser, err := CreateUser("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob := types.Actor{UserID: bobUser.Id, Name: bobUser.Name}
+	if err := AddCatelog(bob, types.AddCatelogDto{Name: "开发", Sort: -1}); err != nil {
+		t.Fatalf("普通用户应能创建与管理员私有分类同名的分类: %v", err)
+	}
+	bobCate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, "开发", bob.UserID)
+	if !ok {
+		t.Fatal("bob 的分类不存在")
+	}
+	bobToolId, err := AddTool(bob, types.AddToolDto{Name: "B", Url: "https://b.example.com", CatelogId: bobCate.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bob 给这个分类排过个人顺序，合并后应转移到共享分类上
+	if _, err := database.DB.Exec(`INSERT INTO nav_user_catelog (user_id, catelog_id, sort) VALUES (?, ?, 1);`,
+		bob.UserID, bobCate.Id); err != nil {
+		t.Fatal(err)
+	}
+
+	// 管理员共享工具：分类转为共享，bob 的同名分类被合并
+	if err := SetToolShared(admin, int(adminToolId), true); err != nil {
+		t.Fatalf("共享工具失败: %v", err)
+	}
+
+	var catelogCount int
+	if err := database.DB.QueryRow(`SELECT COUNT(*) FROM nav_catelog WHERE name = '开发';`).Scan(&catelogCount); err != nil {
+		t.Fatal(err)
+	}
+	if catelogCount != 1 {
+		t.Fatalf("同名分类应合并为一条，实际 %d 条", catelogCount)
+	}
+	if cate, ok := getCatelogById(adminCate.Id); !ok || cate.OwnerId != types.OwnerShared {
+		t.Fatalf("分类应转为共享，实际 %+v", cate)
+	}
+	// bob 的工具改挂到共享分类上，归属不变
+	bobTool, _ := GetTool(int(bobToolId))
+	if bobTool.CatelogId != adminCate.Id || bobTool.OwnerId != bob.UserID {
+		t.Fatalf("bob 的工具应改挂到共享分类并保持归属: %+v", bobTool)
+	}
+	// bob 的个人顺序转移到共享分类
+	var userSortCatelogID int
+	if err := database.DB.QueryRow(`SELECT catelog_id FROM nav_user_catelog WHERE user_id = ?;`, bob.UserID).
+		Scan(&userSortCatelogID); err != nil {
+		t.Fatal(err)
+	}
+	if userSortCatelogID != adminCate.Id {
+		t.Fatalf("个人顺序应转移到共享分类 %d，实际 %d", adminCate.Id, userSortCatelogID)
+	}
+}
+
+// 取消共享工具时：分类里还有其他共享工具就保持共享；最后一个共享工具取消后分类收回管理员
+func TestUnshareLastToolUnsharesCatelog(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+
+	adminUser, ok := GetUserByID(database.AdminID())
+	if !ok {
+		t.Fatal("管理员账号不存在")
+	}
+	admin := actorOf(adminUser)
+	if err := AddCatelog(admin, types.AddCatelogDto{Name: "工具", Sort: -1}); err != nil {
+		t.Fatal(err)
+	}
+	cate, ok := getCatelogWhere(`name = ? AND owner_id = ?`, "工具", admin.UserID)
+	if !ok {
+		t.Fatal("管理员的分类不存在")
+	}
+	firstId, err := AddTool(admin, types.AddToolDto{Name: "A", Url: "https://a.example.com", CatelogId: cate.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondId, err := AddTool(admin, types.AddToolDto{Name: "B", Url: "https://b.example.com", CatelogId: cate.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetToolShared(admin, int(firstId), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetToolShared(admin, int(secondId), true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := getCatelogById(cate.Id); got.OwnerId != types.OwnerShared {
+		t.Fatalf("共享工具后分类应为共享，实际 %d", got.OwnerId)
+	}
+
+	// 还有另一个共享工具：分类保持共享
+	if err := SetToolShared(admin, int(firstId), false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := getCatelogById(cate.Id); got.OwnerId != types.OwnerShared {
+		t.Fatalf("分类里还有共享工具时应保持共享，实际 %d", got.OwnerId)
+	}
+
+	// 最后一个共享工具取消共享：分类收回管理员
+	if err := SetToolShared(admin, int(secondId), false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := getCatelogById(cate.Id); got.OwnerId != admin.UserID {
+		t.Fatalf("最后一个共享工具取消后分类应收回管理员，实际 %d", got.OwnerId)
+	}
+}

@@ -369,6 +369,7 @@ func DeleteCatelog(actor types.Actor, id int) error {
 }
 
 // SetCatelogShared 管理员把自己的分类设为共享（归属改为「共享」，所有用户可见）或取消共享（归属回到自己）。
+// 共享时同时合并同名分类（见 shareCatelog）：已有同名共享分类时并入它，其他用户的同名私有分类也会被合并进来。
 // 只改变分类本身：分类下的工具按各自归属处理（共享的工具在未共享的分类里，其他用户会看到「未分类」）。
 // 取消共享时清掉其他用户对这个分类的个人顺序，避免以后重新共享时旧顺序复活。
 func SetCatelogShared(actor types.Actor, id int, shared bool) error {
@@ -394,10 +395,14 @@ func SetCatelogShared(actor types.Actor, id int, shared bool) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`UPDATE nav_catelog SET owner_id = ? WHERE id = ?;`, ownerID, id); err != nil {
-		return utils.CheckErr(err)
-	}
-	if !shared {
+	if shared {
+		if _, err = shareCatelog(tx, id); err != nil {
+			return utils.CheckErr(err)
+		}
+	} else {
+		if _, err = tx.Exec(`UPDATE nav_catelog SET owner_id = ? WHERE id = ?;`, ownerID, id); err != nil {
+			return utils.CheckErr(err)
+		}
 		if _, err = tx.Exec(`DELETE FROM nav_user_catelog WHERE catelog_id = ? AND user_id <> ?;`, id, actor.UserID); err != nil {
 			return utils.CheckErr(err)
 		}
@@ -410,6 +415,91 @@ func SetCatelogShared(actor types.Actor, id int, shared bool) error {
 		return utils.CheckErr(err)
 	}
 	return utils.CheckErr(tx.Commit())
+}
+
+// shareCatelog 把管理员自己的私有分类转为共享分类，并处理同名分类：
+//   - 历史数据里已有同名共享分类时，把这条分类并入那条共享分类
+//   - 其他用户有同名私有分类时，把这些分类下的工具合并到共享分类上，并删除这些同名分类
+//
+// 返回最终的共享分类 id（并入已有共享分类时返回那条分类的 id）
+func shareCatelog(tx *sql.Tx, catelogID int) (int, error) {
+	var name string
+	if err := tx.QueryRow(`SELECT name FROM nav_catelog WHERE id = ?;`, catelogID).Scan(&name); err != nil {
+		if err == sql.ErrNoRows {
+			return 0, nil
+		}
+		return 0, err
+	}
+	targetID := catelogID
+	var existID int
+	err := tx.QueryRow(`SELECT id FROM nav_catelog WHERE name = ? AND owner_id = ? AND id <> ? LIMIT 1;`,
+		name, types.OwnerShared, catelogID).Scan(&existID)
+	if err == nil {
+		if err = mergeCatelogInto(tx, existID, catelogID); err != nil {
+			return 0, err
+		}
+		targetID = existID
+	} else if err != sql.ErrNoRows {
+		return 0, err
+	} else if _, err = tx.Exec(`UPDATE nav_catelog SET owner_id = ? WHERE id = ?;`, types.OwnerShared, catelogID); err != nil {
+		return 0, err
+	}
+	if err = mergeUserCatelogsInto(tx, targetID, name); err != nil {
+		return 0, err
+	}
+	return targetID, nil
+}
+
+// mergeUserCatelogsInto 共享分类后，把其他用户与它同名的私有分类合并进来：
+// 这些分类下的工具改挂到共享分类，个人顺序一并转移，然后删除这些同名分类
+// （共享分类与私有分类不能同名，这样共享后其他用户不会留下同名的私有分类）。
+func mergeUserCatelogsInto(tx *sql.Tx, sharedID int, name string) error {
+	type dupCatelog struct {
+		id      int
+		ownerID int
+	}
+	// 先收集全部同名分类再逐条处理：事务持有唯一的数据库连接，不能边遍历结果边执行其他语句
+	rows, err := tx.Query(`SELECT id, owner_id FROM nav_catelog WHERE name = ? AND owner_id <> ? AND id <> ?;`,
+		name, types.OwnerShared, sharedID)
+	if err != nil {
+		return err
+	}
+	dups := make([]dupCatelog, 0)
+	for rows.Next() {
+		var row dupCatelog
+		if err = rows.Scan(&row.id, &row.ownerID); err != nil {
+			rows.Close()
+			return err
+		}
+		dups = append(dups, row)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, dup := range dups {
+		// 工具改挂到共享分类上（分类名称相同，只改关联的分类 id）
+		if _, err = tx.Exec(`UPDATE nav_table SET catelog_id = ? WHERE catelog_id = ?;`, sharedID, dup.id); err != nil {
+			return err
+		}
+		// 个人顺序转移到共享分类（用户已经给共享分类排过序时保留原有的）
+		if _, err = tx.Exec(`INSERT INTO nav_user_catelog (user_id, catelog_id, sort)
+			SELECT user_id, ?, sort FROM nav_user_catelog WHERE catelog_id = ?
+			ON CONFLICT(user_id, catelog_id) DO NOTHING;`, sharedID, dup.id); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`DELETE FROM nav_user_catelog WHERE catelog_id = ?;`, dup.id); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`DELETE FROM nav_catelog WHERE id = ?;`, dup.id); err != nil {
+			return err
+		}
+		// 删掉一个分类后重排该用户剩余分类的排序值
+		if err = renumberCatelogs(tx, dup.ownerID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // placeholders 生成 n 个逗号分隔的占位符

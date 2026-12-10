@@ -3,6 +3,8 @@ package service
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,55 +23,97 @@ import (
 // 4：移除待办（只保留便签、便签历史版本与日历事件）
 // 5：移除日历事件（只保留便签与便签历史版本）
 // 6：多用户：工具 / 分类 / 搜索引擎带归属 ownerId，工具新增 catelogId 与 showInDefault（是否在默认页显示）
-const backupVersion = 6
+// 7：导入导出带用户名称标识（导出者用户名 / 角色）：管理员导出全部用户与共享的数据、只导入管理员导出的备份；
+// 普通用户只导出自己的数据、只导入自己导出的备份；导入只新增、相同数据跳过
+const backupVersion = 7
 
 const (
 	// BackupFileName 启动时自动导出的备份文件名（每个用户目录一份，每次启动覆盖）
 	BackupFileName = "nav-backup.json"
 )
 
-// ExportBackupData 导出当前用户的数据：工具、分类、搜索引擎（管理员导出的是他能管理的全部，
-// 普通用户是共享的加上自己的）与自己的便签。
+// ExportBackupData 导出当前用户的数据：
+//   - 管理员：全部用户与共享的工具 / 分类 / 搜索引擎（完整备份，每条数据带归属用户名）
+//   - 普通用户：只有自己添加的工具 / 分类 / 搜索引擎（共享数据由管理员维护，不随用户备份导出）
+//
+// 便签只导出自己的。备份文件里带导出者的用户名与角色（ExportedBy / ExportedByRole），
+// 导入时据此校验归属（见 ImportBackupData）。
 // 图标只导出图标网址（不导出图片内容）：工具的 logoName（保存到数据目录的图片名）与搜索引擎的 logo 都置空，
 // 导入后由服务端按网址重新获取图片并保存到用户的数据目录。
 // api token 不参与导出：避免凭据随备份文件明文外泄（备份常被打包/同步分享）
 func ExportBackupData(actor types.Actor) types.BackupData {
-	engines := GetAdminSearchEngines(actor)
-	tools := GetAdminTools(actor)
-	for i := range tools {
-		tools[i].LogoName = ""
-		tools[i].OwnerName = ""
-	}
-	for i := range engines {
-		engines[i].Logo = ""
-		engines[i].OwnerName = ""
-	}
-	catelogs := GetAdminCatelogs(actor)
-	for i := range catelogs {
-		catelogs[i].OwnerName = ""
-	}
 	memo := GetMemo(actor.UserID)
 	return types.BackupData{
-		Version:       backupVersion,
-		ExportedAt:    time.Now().Format(time.RFC3339),
-		Tools:         tools,
-		Catelogs:      catelogs,
-		SearchEngines: engines,
-		Memo:          &memo,
-		MemoVersions:  GetMemoVersions(actor.UserID),
+		Version:        backupVersion,
+		ExportedBy:     actor.Name,
+		ExportedByRole: roleOfActor(actor),
+		ExportedAt:     time.Now().Format(time.RFC3339),
+		Tools:          ExportTools(actor),
+		Catelogs:       exportCatelogs(actor),
+		SearchEngines:  exportSearchEngines(actor),
+		Memo:           &memo,
+		MemoVersions:   GetMemoVersions(actor.UserID),
 	}
 }
 
-// actorOf 构造某个用户的操作者身份（按用户的角色）
-func actorOf(userID int, role string) types.Actor {
-	return types.Actor{UserID: userID, Name: "", IsAdmin: role == types.RoleAdmin}
+// roleOfActor 操作者的角色：与登录态一致（管理员 admin，其余 user）
+func roleOfActor(actor types.Actor) string {
+	if actor.IsAdmin {
+		return types.RoleAdmin
+	}
+	return types.RoleUser
+}
+
+// ExportTools 导出范围内的工具：管理员导出全部（含所有用户与共享的），普通用户只导出自己的。
+// 图标图片名不导出（导入后按网址重新获取），归属用户名保留，便于看出每条数据属于哪个用户
+func ExportTools(actor types.Actor) []types.Tool {
+	list := GetAllTools()
+	if !actor.IsAdmin {
+		list = queryTools(`t.owner_id = ?`, actor.UserID)
+	}
+	tools := make([]types.Tool, 0, len(list))
+	for _, tool := range list {
+		tool.LogoName = ""
+		tools = append(tools, tool)
+	}
+	return tools
+}
+
+// exportCatelogs 导出范围内的分类：管理员导出全部（含所有用户与共享的），普通用户只导出自己的
+func exportCatelogs(actor types.Actor) []types.Catelog {
+	if actor.IsAdmin {
+		return GetAllCatelogs()
+	}
+	return queryCatelogs(`c.owner_id = ?`, actor.UserID)
+}
+
+// exportSearchEngines 导出范围内的搜索引擎：管理员导出全部（含所有用户与共享的），普通用户只导出自己的。
+// 图标只导出网址（logo 置空），导入后按网址重新获取图片
+func exportSearchEngines(actor types.Actor) []types.SearchEngine {
+	var list []types.SearchEngine
+	if actor.IsAdmin {
+		list = GetAllSearchEngines()
+	} else {
+		list = queryEngines(`e.owner_id = ?`, actor.UserID)
+	}
+	engines := make([]types.SearchEngine, 0, len(list))
+	for _, engine := range list {
+		engine.Logo = ""
+		engines = append(engines, engine)
+	}
+	return engines
+}
+
+// actorOf 构造某个用户的操作者身份（用户名与角色）
+func actorOf(user types.User) types.Actor {
+	return types.Actor{UserID: user.Id, Name: user.Name, IsAdmin: user.Role == types.RoleAdmin}
 }
 
 // ExportBackupToDataDir 为每个用户把他的数据导出到他的数据目录（文件名 BackupFileName，同名直接覆盖）。
 // 启动时自动调用，失败只记录日志，不影响服务启动
 func ExportBackupToDataDir() {
 	for _, user := range ListUsers() {
-		data := ExportBackupData(actorOf(user.Id, user.Role))
+		data := ExportBackupData(actorOf(user))
 		content, err := json.MarshalIndent(data, "", "  ")
 		if err != nil {
 			logger.LogError("自动导出备份数据失败（uid=%d）: %s", user.Id, err)
@@ -87,63 +131,137 @@ func ExportBackupToDataDir() {
 	}
 }
 
-// ImportBackupData 导入备份数据到当前用户的数据范围：
-//   - 备份里属于当前用户有权管理的内容按原归属导入；无权管理的（例如普通用户导入的备份里带着别人的私有数据）
-//     一律归到当前用户名下（管理员导入的归到管理员自己，保持私有）
-//   - 工具、搜索引擎同 id 的记录会被覆盖（只覆盖当前用户有权管理的记录），没出现在备份里的记录保持不动
-//   - 分类按「名称 + 归属」合并；便签合并导入到当前用户的便签（保留现有的，备份内容追加，重复的跳过）
-//   - 导入完成后异步获取图片：备份里只存了图标网址，这里按网址重新缓存/下载
+// ErrBackupNotOwned 备份文件不属于当前用户：不能导入别人导出的数据
+var ErrBackupNotOwned = errors.New("备份文件不属于当前用户")
+
+// checkBackupExporter 校验备份文件的导出者（备份文件里带用户名称标识）：
+//   - 管理员：只能导入管理员导出的备份（管理员导出的备份包含所有用户与共享的数据）
+//   - 普通用户：只能导入自己导出的备份（普通用户的备份里只有自己的数据）
 //
-// api token 不参与导入：导入方各自在后台管理里维护自己的 token，避免跨实例泄露凭据
-func ImportBackupData(actor types.Actor, data types.BackupData) error {
-	tx, err := database.DB.Begin()
-	if err != nil {
-		return err
+// 老备份（格式版本 7 之前）没有导出者信息，无法确认归属，同样拒绝导入，避免跨用户数据混入
+func checkBackupExporter(actor types.Actor, data types.BackupData) error {
+	name := strings.TrimSpace(data.ExportedBy)
+	role := strings.TrimSpace(data.ExportedByRole)
+	if name == "" {
+		return fmt.Errorf("%w：备份文件缺少导出用户标识（可能来自旧版本），请重新导出后再导入", ErrBackupNotOwned)
 	}
-	defer tx.Rollback()
-
-	if err = importCatelogs(tx, actor, data.Catelogs); err != nil {
-		return err
+	if actor.IsAdmin {
+		if role != types.RoleAdmin {
+			return fmt.Errorf("%w：备份由用户「%s」导出，管理员只能导入管理员导出的数据", ErrBackupNotOwned, name)
+		}
+		return nil
 	}
-	// 工具引用到但备份里没有的分类（手工编辑过的备份文件）补建记录，避免分类名对不上
-	if err = importTools(tx, actor, data.Tools); err != nil {
-		return err
+	if role == types.RoleAdmin {
+		return fmt.Errorf("%w：备份由管理员导出，普通用户只能导入自己导出的数据", ErrBackupNotOwned)
 	}
-	// 历史导入可能补建过与已有分类同名的记录：合并成一条，避免分类管理里出现重名
-	if err = mergeDuplicateCatelogs(tx, actor); err != nil {
-		return err
+	if name != actor.Name {
+		return fmt.Errorf("%w：备份由用户「%s」导出，只能导入自己导出的数据", ErrBackupNotOwned, name)
 	}
-	if err = importSearchEngines(tx, actor, data.SearchEngines); err != nil {
-		return err
-	}
-	if err = importProductivity(tx, actor.UserID, data); err != nil {
-		return err
-	}
-	// 分类排序统一重排成从 1 开始依次递增，与后台分类管理的规则保持一致
-	// （共享分类与当前用户自己的分类分开重排；管理员自己的私有分类同样要重排）
-	if err = renumberCatelogs(tx, types.OwnerShared); err != nil {
-		return err
-	}
-	if err = renumberCatelogs(tx, actor.UserID); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-
-	logger.LogInfo("导入备份数据：工具 %d 条，分类 %d 条，搜索引擎 %d 条，便签版本 %d 条",
-		len(data.Tools), len(data.Catelogs), len(data.SearchEngines), len(data.MemoVersions))
-	// 图片获取比较耗时，放到后台执行，避免阻塞接口
-	go fetchImportedImages(data.Tools, data.SearchEngines)
 	return nil
 }
 
-// importOwner 备份里某条数据的归属在导入后的归属：当前用户无权管理原归属时改为他自己的归属范围
-func importOwner(actor types.Actor, ownerID int) int {
-	if actor.CanManage(ownerID) {
+// ImportBackupData 导入备份数据：
+//   - 只允许导入自己导出的备份：管理员只能导入管理员导出的（全量）备份，
+//     普通用户只能导入自己导出的备份（见 checkBackupExporter）
+//   - 只新增备份里有、当前没有的数据：工具按「归属 + 名称 + 网址」、分类按「归属 + 名称」、
+//     搜索引擎按「归属 + 名称 + 基础网址」判断是否已有，相同的数据直接跳过（不覆盖现有内容，也不会重复）
+//   - 管理员导入时还原备份里的归属：先按用户 id、再按用户名找回用户（换实例导入时 id 可能不同），
+//     找不到（用户已被删除）时归管理员自己；共享数据保持共享。
+//     普通用户导入的内容一律归自己
+//   - 分类按「名称 + 归属」合并；便签合并导入（保留现有的，备份内容追加，重复的跳过）
+//   - 导入完成后异步获取图片：备份里只存了图标网址，这里按网址重新缓存/下载
+//
+// api token 不参与导入：导入方各自在后台管理里维护自己的 token，避免跨实例泄露凭据
+func ImportBackupData(actor types.Actor, data types.BackupData) (types.BackupImportResult, error) {
+	var result types.BackupImportResult
+	if err := checkBackupExporter(actor, data); err != nil {
+		return result, err
+	}
+	tx, err := database.DB.Begin()
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback()
+
+	// 导入过程中新增过分类的归属：导入结束后按归属重排分类顺序
+	catelogOwners := make(map[int]bool)
+	if err = importCatelogs(tx, actor, data.Catelogs, &result, catelogOwners); err != nil {
+		return result, err
+	}
+	// 工具引用到但备份里没有的分类（手工编辑过的备份文件）补建记录，避免分类名对不上
+	tools, err := importTools(tx, actor, data.Tools, &result, catelogOwners)
+	if err != nil {
+		return result, err
+	}
+	// 历史导入可能补建过与已有分类同名的记录：合并成一条，避免分类管理里出现重名
+	if err = mergeDuplicateCatelogs(tx, actor); err != nil {
+		return result, err
+	}
+	engines, err := importSearchEngines(tx, actor, data.SearchEngines, &result)
+	if err != nil {
+		return result, err
+	}
+	if err = importProductivity(tx, actor.UserID, data, &result); err != nil {
+		return result, err
+	}
+	// 分类排序统一重排成从 1 开始依次递增，与后台分类管理的规则保持一致
+	// （共享分类与各用户的分类分开重排）
+	catelogOwners[types.OwnerShared] = true
+	catelogOwners[actor.UserID] = true
+	for ownerID := range catelogOwners {
+		if err = renumberCatelogs(tx, ownerID); err != nil {
+			return result, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return result, err
+	}
+
+	logger.LogInfo("导入备份数据（导出者 %s）：新增工具 %d 条、分类 %d 条、搜索引擎 %d 条、便签版本 %d 条，跳过已有数据 %d 条",
+		data.ExportedBy, result.Tools, result.Catelogs, result.SearchEngines, result.MemoVersions, result.Skipped)
+	// 图片获取比较耗时，放到后台执行，避免阻塞接口（只处理本次新增、还没取到图标的记录）
+	go fetchImportedImages(tools, engines)
+	return result, nil
+}
+
+// importOwner 备份里某条数据导入后归谁：
+//   - 普通用户导入的内容一律归自己（备份里本来也只有他自己的数据）
+//   - 管理员导入时还原原归属：先按用户 id 找，找不到再按用户名找；都找不到（用户已被删除）时归管理员自己
+//   - 共享数据（归属 0）保持共享
+func importOwner(tx *sql.Tx, actor types.Actor, ownerID int, ownerName string) int {
+	if !actor.IsAdmin {
+		return actor.UserID
+	}
+	if ownerID == types.OwnerShared {
+		return types.OwnerShared
+	}
+	if ownerID > 0 && userExists(tx, ownerID) {
 		return ownerID
 	}
-	return actor.OwnerID()
+	if name := strings.TrimSpace(ownerName); name != "" {
+		if id := userIdByName(tx, name); id > 0 {
+			return id
+		}
+	}
+	return actor.UserID
+}
+
+// userExists 用户 id 是否存在
+func userExists(tx *sql.Tx, id int) bool {
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM nav_user WHERE id = ?;`, id).Scan(&count); err != nil {
+		return false
+	}
+	return count > 0
+}
+
+// userIdByName 按用户名找用户 id（0 表示不存在）
+func userIdByName(tx *sql.Tx, name string) int {
+	var id int
+	if err := tx.QueryRow(`SELECT id FROM nav_user WHERE name = ? LIMIT 1;`, name).Scan(&id); err != nil {
+		return 0
+	}
+	return id
 }
 
 // findImportCatelogId 查找导入时可复用的分类 id（0 表示没有）：
@@ -173,38 +291,30 @@ func findImportCatelogId(tx *sql.Tx, actor types.Actor, ownerID int, name string
 	return 0, nil
 }
 
-// importCatelogs 导入分类：工具是按分类归属的，所以同名分类直接合并到已有记录上，避免出现重复分类。
-// 普通用户导入时与同名的可见共享分类合并（不修改共享分类的排序与隐藏，那些由管理员维护）。
-func importCatelogs(tx *sql.Tx, actor types.Actor, catelogs []types.Catelog) error {
+// importCatelogs 导入分类：同名同归属的分类视为已有数据，直接跳过（不修改现有分类的排序与隐藏）；
+// 没有的才新增。普通用户导入时与同名的可见共享分类合并，不另外建同名私有分类。
+// 新增过分类的归属记到 owners 里，导入结束后统一重排排序值。
+func importCatelogs(tx *sql.Tx, actor types.Actor, catelogs []types.Catelog, result *types.BackupImportResult, owners map[int]bool) error {
 	for _, catelog := range catelogs {
 		name := strings.TrimSpace(catelog.Name)
 		if name == "" {
 			continue
 		}
-		ownerID := importOwner(actor, catelog.OwnerId)
+		ownerID := importOwner(tx, actor, catelog.OwnerId, catelog.OwnerName)
 		existId, err := findImportCatelogId(tx, actor, ownerID, name)
 		if err != nil {
 			return err
 		}
 		if existId > 0 {
-			var existOwner int
-			if err = tx.QueryRow(`SELECT owner_id FROM nav_catelog WHERE id = ?;`, existId).Scan(&existOwner); err != nil {
-				return err
-			}
-			// 合并到共享分类时不动它：共享分类的排序、隐藏由管理员维护
-			if existOwner != ownerID {
-				continue
-			}
-			hide := catelog.Hide && actor.IsAdmin
-			if _, err = tx.Exec(`UPDATE nav_catelog SET sort = ?, "hide" = ? WHERE id = ?;`, catelog.Sort, hide, existId); err != nil {
-				return err
-			}
+			result.Skipped++
 			continue
 		}
 		if _, err = tx.Exec(`INSERT INTO nav_catelog (name, sort, "hide", owner_id) VALUES (?, ?, ?, ?);`,
 			name, catelog.Sort, catelog.Hide && actor.IsAdmin, ownerID); err != nil {
 			return err
 		}
+		result.Catelogs++
+		owners[ownerID] = true
 	}
 	return nil
 }
@@ -334,111 +444,122 @@ func mergeDuplicateCatelogs(tx *sql.Tx, actor types.Actor) error {
 	return nil
 }
 
-// importTools 导入工具：同 id 覆盖（只覆盖当前用户有权管理的记录），没出现在备份里的工具保持不动
-func importTools(tx *sql.Tx, actor types.Actor, tools []types.Tool) error {
+// toolExists 同一归属下是否已有「名称 + 网址」都相同的工具
+func toolExists(tx *sql.Tx, ownerID int, name, url string) (bool, error) {
+	var id int
+	err := tx.QueryRow(`SELECT id FROM nav_table WHERE owner_id = ? AND name = ? AND IFNULL(url, '') = ? LIMIT 1;`,
+		ownerID, name, strings.TrimSpace(url)).Scan(&id)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// importTools 导入工具：只新增当前范围里没有的工具，「归属 + 名称 + 网址」都相同的视为已有数据跳过
+// （不覆盖现有工具的其他字段，重复导入也不会多出记录）。
+// 返回本次实际新增的工具（带新的 id），供导入后按网址重新获取图标
+func importTools(tx *sql.Tx, actor types.Actor, tools []types.Tool, result *types.BackupImportResult, owners map[int]bool) ([]types.Tool, error) {
+	inserted := make([]types.Tool, 0)
 	for _, tool := range tools {
 		name := strings.TrimSpace(tool.Name)
 		if name == "" {
 			continue
 		}
-		ownerID := importOwner(actor, tool.OwnerId)
+		ownerID := importOwner(tx, actor, tool.OwnerId, tool.OwnerName)
+		exists, err := toolExists(tx, ownerID, name, tool.Url)
+		if err != nil {
+			return inserted, err
+		}
+		if exists {
+			result.Skipped++
+			continue
+		}
 		hide := tool.Hide && actor.IsAdmin
 		internalUrl := strings.TrimSpace(tool.InternalUrl)
 		catelogId, err := importCatelogId(tx, actor, ownerID, tool.Catelog)
 		if err != nil {
-			return err
+			return inserted, err
 		}
 		var catelogName string
 		if catelogId > 0 {
 			if err := tx.QueryRow(`SELECT name FROM nav_catelog WHERE id = ?;`, catelogId).Scan(&catelogName); err != nil {
-				return err
+				return inserted, err
 			}
+			owners[ownerID] = true
 		}
-		if tool.Id > 0 {
-			// 同 id 的记录如果属于别人（当前用户无权管理），跳过而不是覆盖
-			var existOwner sql.NullInt64
-			err := tx.QueryRow(`SELECT owner_id FROM nav_table WHERE id = ?;`, tool.Id).Scan(&existOwner)
-			if err == nil && !actor.CanManage(int(existOwner.Int64)) {
-				continue
-			}
-			if err != nil && err != sql.ErrNoRows {
-				return err
-			}
-			if _, err = tx.Exec(`
-				INSERT INTO nav_table (id, name, url, internal_url, logo, logo_name, catelog, "desc", sort, "hide", owner_id, catelog_id, show_in_default)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(id) DO UPDATE SET
-					name = excluded.name,
-					url = excluded.url,
-					internal_url = excluded.internal_url,
-					logo = excluded.logo,
-					logo_name = excluded.logo_name,
-					catelog = excluded.catelog,
-					catelog_id = excluded.catelog_id,
-					"desc" = excluded."desc",
-					sort = excluded.sort,
-					"hide" = excluded."hide",
-					owner_id = excluded.owner_id,
-					show_in_default = excluded.show_in_default;
-				`, tool.Id, name, tool.Url, internalUrl, tool.Logo, tool.LogoName, catelogName, tool.Desc,
-				tool.Sort, hide, ownerID, catelogId, tool.ShowInDefault); err != nil {
-				return err
-			}
-			continue
-		}
-		// 手工编辑过的备份可能没有 id，按新增处理，交给自增主键分配
-		if _, err = tx.Exec(`
+		// 新记录的 id 由自增主键分配（备份里的 id 可能与本机其他数据冲突，不能沿用）
+		res, err := tx.Exec(`
 			INSERT INTO nav_table (name, url, internal_url, logo, logo_name, catelog, "desc", sort, "hide", owner_id, catelog_id, show_in_default)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 			`, name, tool.Url, internalUrl, tool.Logo, tool.LogoName, catelogName, tool.Desc, tool.Sort, hide,
-			ownerID, catelogId, tool.ShowInDefault); err != nil {
-			return err
+			ownerID, catelogId, tool.ShowInDefault)
+		if err != nil {
+			return inserted, err
 		}
+		newId, err := res.LastInsertId()
+		if err != nil {
+			return inserted, err
+		}
+		tool.Id = int(newId)
+		tool.OwnerId = ownerID
+		inserted = append(inserted, tool)
+		result.Tools++
 	}
-	return nil
+	return inserted, nil
 }
 
-// importSearchEngines 导入搜索引擎：同 id 覆盖，没出现在备份里的保持不动
-func importSearchEngines(tx *sql.Tx, actor types.Actor, engines []types.SearchEngine) error {
+// engineExists 同一归属下是否已有「名称 + 基础网址」都相同的搜索引擎
+func engineExists(tx *sql.Tx, ownerID int, name, baseUrl string) (bool, error) {
+	var id int
+	err := tx.QueryRow(`SELECT id FROM nav_search_engine WHERE owner_id = ? AND name = ? AND IFNULL(baseUrl, '') = ? LIMIT 1;`,
+		ownerID, name, strings.TrimSpace(baseUrl)).Scan(&id)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// importSearchEngines 导入搜索引擎：只新增当前范围里没有的，「归属 + 名称 + 基础网址」都相同的跳过。
+// 返回本次实际新增的引擎（带新的 id），供导入后按网址重新获取图标
+func importSearchEngines(tx *sql.Tx, actor types.Actor, engines []types.SearchEngine, result *types.BackupImportResult) ([]types.SearchEngine, error) {
+	inserted := make([]types.SearchEngine, 0)
 	for _, engine := range engines {
 		name := strings.TrimSpace(engine.Name)
 		if name == "" {
 			continue
 		}
-		ownerID := importOwner(actor, engine.OwnerId)
-		if engine.Id > 0 {
-			var existOwner sql.NullInt64
-			err := tx.QueryRow(`SELECT owner_id FROM nav_search_engine WHERE id = ?;`, engine.Id).Scan(&existOwner)
-			if err == nil && !actor.CanManage(int(existOwner.Int64)) {
-				continue
-			}
-			if err != nil && err != sql.ErrNoRows {
-				return err
-			}
-			if _, err = tx.Exec(`
-				INSERT INTO nav_search_engine (id, name, baseUrl, queryParam, logo, sort, enabled, owner_id)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(id) DO UPDATE SET
-					name = excluded.name,
-					baseUrl = excluded.baseUrl,
-					queryParam = excluded.queryParam,
-					logo = excluded.logo,
-					sort = excluded.sort,
-					enabled = excluded.enabled,
-					owner_id = excluded.owner_id;
-				`, engine.Id, name, engine.BaseUrl, engine.QueryParam, engine.Logo, engine.Sort, engine.Enabled, ownerID); err != nil {
-				return err
-			}
+		ownerID := importOwner(tx, actor, engine.OwnerId, engine.OwnerName)
+		exists, err := engineExists(tx, ownerID, name, engine.BaseUrl)
+		if err != nil {
+			return inserted, err
+		}
+		if exists {
+			result.Skipped++
 			continue
 		}
-		if _, err := tx.Exec(`
+		res, err := tx.Exec(`
 			INSERT INTO nav_search_engine (name, baseUrl, queryParam, logo, sort, enabled, owner_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?);
-			`, name, engine.BaseUrl, engine.QueryParam, engine.Logo, engine.Sort, engine.Enabled, ownerID); err != nil {
-			return err
+			`, name, engine.BaseUrl, engine.QueryParam, engine.Logo, engine.Sort, engine.Enabled, ownerID)
+		if err != nil {
+			return inserted, err
 		}
+		newId, err := res.LastInsertId()
+		if err != nil {
+			return inserted, err
+		}
+		engine.Id = int(newId)
+		engine.OwnerId = ownerID
+		inserted = append(inserted, engine)
+		result.SearchEngines++
 	}
-	return nil
+	return inserted, nil
 }
 
 // importProductivity 合并导入便签、便签历史版本到指定用户的便签
@@ -447,14 +568,14 @@ func importSearchEngines(tx *sql.Tx, actor types.Actor, engines []types.SearchEn
 //     把备份内容归档为一条历史版本（便签「历史版本」里可找回/恢复）
 //   - 便签历史版本：逐条追加，内容与创建时间都相同的跳过；追加后超出保留条数的旧版本删除
 //     （与保存便签时的裁剪规则一致，见 MemoVersionLimit）
-func importProductivity(tx *sql.Tx, userID int, data types.BackupData) error {
+func importProductivity(tx *sql.Tx, userID int, data types.BackupData, result *types.BackupImportResult) error {
 	if data.Memo != nil {
 		if err := importMemo(tx, userID, *data.Memo); err != nil {
 			return err
 		}
 	}
 	if data.MemoVersions != nil {
-		if err := importMemoVersions(tx, userID, data.MemoVersions); err != nil {
+		if err := importMemoVersions(tx, userID, data.MemoVersions, result); err != nil {
 			return err
 		}
 	}
@@ -508,7 +629,7 @@ func importMemo(tx *sql.Tx, userID int, memo types.Memo) error {
 }
 
 // importMemoVersions 合并导入便签历史版本：保留现有版本，备份里的版本追加，重复的跳过
-func importMemoVersions(tx *sql.Tx, userID int, versions []types.MemoVersion) error {
+func importMemoVersions(tx *sql.Tx, userID int, versions []types.MemoVersion, result *types.BackupImportResult) error {
 	inserted := false
 	for _, v := range versions {
 		if strings.TrimSpace(v.Content) == "" {
@@ -523,6 +644,7 @@ func importMemoVersions(tx *sql.Tx, userID int, versions []types.MemoVersion) er
 		err := tx.QueryRow(`SELECT id FROM nav_memo_version WHERE user_id = ? AND content = ? AND created_at = ?;`,
 			userID, v.Content, createdAt).Scan(&existId)
 		if err == nil {
+			result.Skipped++
 			continue
 		}
 		if err != sql.ErrNoRows {
@@ -532,6 +654,7 @@ func importMemoVersions(tx *sql.Tx, userID int, versions []types.MemoVersion) er
 			userID, v.Content, memoMode(v.Mode), createdAt); err != nil {
 			return err
 		}
+		result.MemoVersions++
 		inserted = true
 	}
 	if inserted {

@@ -208,9 +208,11 @@ func resolveCatelog(actor types.Actor, catelogId int, catelogName string) (types
 	return types.Catelog{}, fmt.Errorf("分类「%s」不存在", name)
 }
 
-// ImportTools 批量导入工具（兼容旧的 /admin/importTools 接口，只处理工具，其余保留原样）
-func ImportTools(actor types.Actor, data []types.Tool) error {
-	return ImportBackupData(actor, types.BackupData{Tools: data})
+// ImportTools 批量导入工具（兼容旧的 /admin/importTools 接口，只处理工具，其余保留原样）。
+// 与 /admin/importAll 一样要求备份里带导出用户标识：普通用户只能导入自己导出的数据
+func ImportTools(actor types.Actor, data types.BackupData) error {
+	_, err := ImportBackupData(actor, data)
+	return err
 }
 
 // isRemoteImageUrl 判断 logo 是否是可下载的图片外链（http://、https://、// 开头）
@@ -768,7 +770,10 @@ func SetToolShowInDefault(actor types.Actor, id int, show bool) error {
 }
 
 // SetToolShared 管理员把自己的工具设为共享（归属改为「共享」，所有用户可见）或取消共享（归属回到自己）。
-// 取消共享时清掉其他用户对它的个人配置（排序 / 默认页显示），避免以后重新共享时旧设置复活。
+// 共享时工具所在的分类（管理员自己的私有分类）一并转为共享分类，分类管理页里它的归属自动变成「共享」；
+// 该分类下其他工具的归属保持不变（仍归管理员自己），需要单独点「共享」才会变成共享。
+// 取消共享时清掉其他用户对它的个人配置（排序 / 默认页显示），避免以后重新共享时旧设置复活；
+// 如果它所在的共享分类里已经没有其他归属共享的工具，这个分类也自动取消共享、归属收回管理员。
 func SetToolShared(actor types.Actor, id int, shared bool) error {
 	if !actor.IsAdmin {
 		return ErrForbidden
@@ -795,10 +800,107 @@ func SetToolShared(actor types.Actor, id int, shared bool) error {
 	if _, err = tx.Exec(`UPDATE nav_table SET owner_id = ? WHERE id = ?;`, ownerID, id); err != nil {
 		return utils.CheckErr(err)
 	}
+	if shared {
+		if err = shareToolCatelog(tx, actor, tool.CatelogId, tool.Catelog); err != nil {
+			return err
+		}
+	}
 	if !shared {
+		// 分类下已经没有归属共享的工具时，分类也取消共享、收回给管理员
+		if err = unshareToolCatelogIfEmpty(tx, actor, tool.CatelogId, tool.Catelog); err != nil {
+			return err
+		}
 		if _, err = tx.Exec(`DELETE FROM nav_user_tool WHERE tool_id = ? AND user_id <> ?;`, id, actor.UserID); err != nil {
 			return utils.CheckErr(err)
 		}
 	}
 	return utils.CheckErr(tx.Commit())
+}
+
+// shareToolCatelog 共享工具时把它的分类一并转为共享分类（只处理管理员自己的私有分类，
+// 共享分类与别人的分类不动）。分类下其他工具的归属不变，仍然归各自的所有者。
+// 其他用户有同名分类时，把它们的工具合并到共享分类上（见 shareCatelog）
+func shareToolCatelog(tx *sql.Tx, actor types.Actor, catelogID int, catelogName string) error {
+	if catelogID <= 0 {
+		// 老数据可能只存了分类名称：按名称找到管理员自己的分类
+		name := strings.TrimSpace(catelogName)
+		if name == "" {
+			return nil
+		}
+		if err := tx.QueryRow(`SELECT id FROM nav_catelog WHERE name = ? AND owner_id = ? LIMIT 1;`,
+			name, actor.UserID).Scan(&catelogID); err != nil {
+			if err == sql.ErrNoRows {
+				return nil
+			}
+			return err
+		}
+	}
+	var ownerID int
+	if err := tx.QueryRow(`SELECT owner_id FROM nav_catelog WHERE id = ?;`, catelogID).Scan(&ownerID); err != nil {
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return err
+	}
+	if ownerID != actor.UserID {
+		return nil
+	}
+	if _, err := shareCatelog(tx, catelogID); err != nil {
+		return err
+	}
+	// 归属变了，两个归属下的分类排序值各自重排，保持从 1 连续
+	if err := renumberCatelogs(tx, actor.UserID); err != nil {
+		return err
+	}
+	return renumberCatelogs(tx, types.OwnerShared)
+}
+
+// unshareToolCatelogIfEmpty 取消共享工具后，检查它所在的共享分类里是否还有归属共享的工具：
+// 没有时把这个分类也取消共享（归属收回管理员），避免留下一个空的共享分类。
+// 其他用户放在这个分类里的私有工具不受影响（和手动取消共享分类的处理一致）。
+func unshareToolCatelogIfEmpty(tx *sql.Tx, actor types.Actor, catelogID int, catelogName string) error {
+	var (
+		name    string
+		ownerID int
+	)
+	err := tx.QueryRow(`SELECT name, owner_id FROM nav_catelog WHERE id = ?;`, catelogID).Scan(&name, &ownerID)
+	if err == sql.ErrNoRows || catelogID <= 0 {
+		// 老数据可能只存了分类名称：按名称找共享分类
+		name = strings.TrimSpace(catelogName)
+		if name == "" {
+			return nil
+		}
+		if err = tx.QueryRow(`SELECT id, name, owner_id FROM nav_catelog WHERE name = ? AND owner_id = ? LIMIT 1;`,
+			name, types.OwnerShared).Scan(&catelogID, &name, &ownerID); err != nil {
+			if err == sql.ErrNoRows {
+				return nil
+			}
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if ownerID != types.OwnerShared {
+		return nil
+	}
+	var count int
+	// 统计这个共享分类里还剩多少归属共享的工具（兼容只有分类名称、没有分类 id 的老工具）
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM nav_table WHERE owner_id = ? AND (catelog_id = ? OR (catelog_id = 0 AND catelog = ?));`,
+		types.OwnerShared, catelogID, name).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	if _, err = tx.Exec(`UPDATE nav_catelog SET owner_id = ? WHERE id = ?;`, actor.UserID, catelogID); err != nil {
+		return err
+	}
+	// 与手动取消共享分类一致：清掉其他用户对这个分类的个人顺序
+	if _, err = tx.Exec(`DELETE FROM nav_user_catelog WHERE catelog_id = ? AND user_id <> ?;`, catelogID, actor.UserID); err != nil {
+		return err
+	}
+	if err = renumberCatelogs(tx, types.OwnerShared); err != nil {
+		return err
+	}
+	return renumberCatelogs(tx, actor.UserID)
 }
