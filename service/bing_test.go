@@ -211,3 +211,56 @@ func TestEnsureBingWallpaperUpdatesOnVisit(t *testing.T) {
 		t.Fatalf("当天已更新后不应重复访问必应，实际请求 %d 次", fetches)
 	}
 }
+
+// TestEnsureBingWallpaperDailyCopyKeepsNewerDaily 关闭「保存必应壁纸」后目录里还留着旧的历史壁纸，
+// 固定副本「每日壁纸.后缀」已经是今天刚下载的新图（修改时间更新、大小也与旧图不同），
+// 同步副本时不能被旧历史壁纸覆盖回去（修复每日壁纸看起来不更新的问题）
+func TestEnsureBingWallpaperDailyCopyKeepsNewerDaily(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(BingWallpaperDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	history := filepath.Join(BingWallpaperDir(), BingWallpaperBaseName+"-20261208-旧图.jpg")
+	if err := os.WriteFile(history, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(history, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	daily := filepath.Join(BingWallpaperDir(), BingWallpaperDailyBaseName+".jpg")
+	if err := os.WriteFile(daily, []byte("today-new-wallpaper"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ensureBingWallpaperDailyCopy()
+
+	if data, err := os.ReadFile(daily); err != nil || string(data) != "today-new-wallpaper" {
+		t.Fatalf("固定副本被旧历史壁纸覆盖: %q, err = %v", data, err)
+	}
+}
+
+// TestBingWallpaperDownloadedTodayDetectsOverwrittenCopy 元数据记录今天已下载，但固定副本被旧图覆盖（大小不符）时，
+// 应视为未下载并触发重新下载修复；副本与元数据一致时才算今天已下载
+func TestBingWallpaperDownloadedTodayDetectsOverwrittenCopy(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(BingWallpaperDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	daily := filepath.Join(BingWallpaperDir(), BingWallpaperDailyBaseName+".jpg")
+	if err := writeBingWallpaperMeta("今日", ".jpg", int64(len("today-wall"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(daily, []byte("today-new-wallpaper"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if BingWallpaperDownloadedToday() {
+		t.Fatal("固定副本大小与元数据不一致时应视为未下载")
+	}
+	if err := os.WriteFile(daily, []byte("today-wall"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !BingWallpaperDownloadedToday() {
+		t.Fatal("固定副本与元数据一致时应视为今天已下载")
+	}
+}

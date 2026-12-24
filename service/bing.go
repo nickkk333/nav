@@ -141,7 +141,7 @@ func saveBingWallpaper(data []byte, ext, title string, keepHistory bool) (string
 	if err != nil {
 		return "", err
 	}
-	if err := writeBingWallpaperMeta(title, ext); err != nil {
+	if err := writeBingWallpaperMeta(title, ext, int64(len(data))); err != nil {
 		// 元数据只影响搜索框的壁纸描述，写失败不影响壁纸本身
 		logger.LogError("保存必应壁纸信息失败: %s", err)
 	}
@@ -192,6 +192,8 @@ type bingWallpaperMeta struct {
 	Date string `json:"date"`
 	// Ext 图片扩展名（含点），例如 .jpg
 	Ext string `json:"ext"`
+	// Size 当天保存的固定副本大小（字节）：用于校验副本是否被改动/覆盖（老版本元数据没有该字段，为 0）
+	Size int64 `json:"size,omitempty"`
 }
 
 // bingWallpaperMetaPath 元数据文件路径
@@ -200,12 +202,13 @@ func bingWallpaperMetaPath() string {
 }
 
 // writeBingWallpaperMeta 写入当天的壁纸元数据（先写临时文件再原子替换）
-func writeBingWallpaperMeta(title, ext string) error {
+func writeBingWallpaperMeta(title, ext string, size int64) error {
 	utils.PathExistsOrCreate(BingWallpaperDir())
 	data, err := json.Marshal(bingWallpaperMeta{
 		Title: title,
 		Date:  time.Now().Format("20060102"),
 		Ext:   ext,
+		Size:  size,
 	})
 	if err != nil {
 		return err
@@ -233,7 +236,9 @@ func readBingWallpaperMeta() (bingWallpaperMeta, bool) {
 }
 
 // ensureBingWallpaperDailyCopy 检查固定文件「每日壁纸.扩展名」是否存在且不旧于最新历史壁纸：
-// 副本不存在、或比最新壁纸旧时才复制，避免前台每次请求壁纸都重复写入整张大图
+// 副本不存在、或比最新历史壁纸旧时才复制，避免前台每次请求壁纸都重复写入整张大图。
+// 只比较修改时间：关闭「保存必应壁纸」后目录里的历史壁纸会停留在旧日期，
+// 此时固定副本已经是最新壁纸（修改时间更新），不能再拿旧历史覆盖它
 func ensureBingWallpaperDailyCopy() {
 	source, ok := newestBingWallpaperHistory()
 	if !ok {
@@ -246,8 +251,7 @@ func ensureBingWallpaperDailyCopy() {
 	ext := strings.ToLower(filepath.Ext(source))
 	target := filepath.Join(BingWallpaperDir(), BingWallpaperDailyBaseName+ext)
 	if targetInfo, err := os.Stat(target); err == nil &&
-		!targetInfo.ModTime().Before(sourceInfo.ModTime()) &&
-		targetInfo.Size() == sourceInfo.Size() {
+		!targetInfo.ModTime().Before(sourceInfo.ModTime()) {
 		return
 	}
 	data, err := os.ReadFile(source)
@@ -369,11 +373,26 @@ func isASCIIDigits(s string) bool {
 
 // BingWallpaperDownloadedToday 判断必应每日壁纸是否已经下载过（每天只需要下载一次）：
 // 优先用元数据里的下载日期（关闭「保存必应壁纸」时唯一可靠的信息），
-// 老版本没有元数据时回落到最新历史壁纸的日期
+// 老版本没有元数据时回落到最新历史壁纸的日期；
+// 元数据记录了当天副本大小（Size > 0）时同时校验固定副本是否存在且大小一致，
+// 副本缺失或被覆盖（例如被旧版本写回旧图）视为未下载，会自动重新下载修复
 func BingWallpaperDownloadedToday() bool {
 	today := time.Now().Format("20060102")
 	if meta, ok := readBingWallpaperMeta(); ok && meta.Date != "" {
-		return meta.Date == today
+		if meta.Date != today {
+			return false
+		}
+		if meta.Size > 0 {
+			path, ok := bingWallpaperDailyCopyPath()
+			if !ok {
+				return false
+			}
+			info, err := os.Stat(path)
+			if err != nil || info.Size() != meta.Size {
+				return false
+			}
+		}
+		return true
 	}
 	path, ok := newestBingWallpaperHistory()
 	if !ok {
