@@ -382,7 +382,7 @@ func UploadImageHandler(c *gin.Context) {
 // GetBingWallpaperHandler 输出本地保存的必应每日壁纸（前台未配置背景图时的默认背景）
 // 始终输出固定文件名的副本「每日壁纸.后缀」，是否保留按日期命名的历史壁纸由后台开关决定
 func GetBingWallpaperHandler(c *gin.Context) {
-	// 每天首次访问时补一次：本地还没有壁纸图片才下载，并把最新历史壁纸同步成固定副本
+	// 每天首次访问时兜底：今天还没更新过就拉取当天壁纸，并把最新历史壁纸同步成固定副本
 	service.EnsureBingWallpaper()
 	path, ok := service.GetBingWallpaperPath()
 	if !ok {
@@ -399,9 +399,9 @@ func GetBingWallpaperHandler(c *gin.Context) {
 
 // GetBingWallpaperInfoHandler 返回必应每日壁纸的信息（图片描述），供前台搜索框 placeholder 显示
 // 描述优先读下载时保存的元数据（service.bingWallpaperMeta），老版本没有元数据时从壁纸文件名解析；
-// 本地还没有任何壁纸时先同步下载一次；拿不到描述时 title 为空字符串，前台回落到默认 placeholder
+// 今天还没更新过壁纸时先同步拉一次；拿不到描述时 title 为空字符串，前台回落到默认 placeholder
 func GetBingWallpaperInfoHandler(c *gin.Context) {
-	// 与 GetBingWallpaperHandler 相同的兜底：本地无壁纸时才同步拉一次
+	// 与 GetBingWallpaperHandler 相同的兜底：今天还没更新过壁纸时同步拉一次
 	service.EnsureBingWallpaper()
 	// 壁纸每天都会更新，不做缓存
 	c.Header("Cache-Control", "no-cache")

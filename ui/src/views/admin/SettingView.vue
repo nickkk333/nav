@@ -41,9 +41,17 @@
           <ImageUploader
             v-model="settingForm.backgroundImage"
             variant="cover"
-            placeholder="上传图片或输入图片地址，留空则使用必应每日壁纸"
-            hint="前台首页会作为全屏背景图；留空则使用必应每日壁纸"
+            placeholder="上传图片或输入图片地址，留空且开启「使用必应壁纸」时使用必应每日壁纸"
+            hint="前台首页会作为全屏背景图；留空且开启「使用必应壁纸」时使用必应每日壁纸"
           />
+        </el-form-item>
+        <el-form-item label="使用必应壁纸">
+          <el-tooltip
+            content="只对你自己生效：开启且首页背景图留空时使用必应每日壁纸；关闭后背景图留空也不使用必应壁纸。壁纸由服务端全局只保存一份，所有用户共用"
+            placement="top"
+          >
+            <el-switch v-model="settingForm.useBingWallpaper" inline-prompt active-text="开" inactive-text="关" />
+          </el-tooltip>
         </el-form-item>
         <el-form-item label="无图标填充图" prop="defaultLogo">
           <ImageUploader
@@ -200,6 +208,7 @@ const defaultSettingForm = () => ({
   hideCatelogNav: false,
   jumpTargetBlank: true,
   backgroundImage: '',
+  useBingWallpaper: true,
   saveBingWallpaper: false,
   defaultLogo: '',
   defaultSearchEngine: 0,

@@ -1186,3 +1186,53 @@ func TestUnshareLastToolUnsharesCatelog(t *testing.T) {
 		t.Fatalf("最后一个共享工具取消后分类应收回管理员，实际 %d", got.OwnerId)
 	}
 }
+
+// TestUseBingWallpaperPerUser 「使用必应壁纸」按用户独立配置（默认开启）：
+// 一个用户关闭不影响其他用户；壁纸目录始终是全局同一个，不按用户保存多份
+func TestUseBingWallpaperPerUser(t *testing.T) {
+	cleanup := setupMultiUserDB(t)
+	defer cleanup()
+	adminID := database.AdminID()
+	admin := types.Actor{UserID: adminID, IsAdmin: true}
+	user, err := CreateUser("wallpaper-user")
+	if err != nil {
+		t.Fatalf("创建用户失败: %v", err)
+	}
+	alice := types.Actor{UserID: user.Id}
+
+	if !GetSetting(adminID).UseBingWallpaper || !GetSetting(user.Id).UseBingWallpaper {
+		t.Fatalf("默认应开启使用必应壁纸: admin=%v user=%v", GetSetting(adminID).UseBingWallpaper, GetSetting(user.Id).UseBingWallpaper)
+	}
+	setting := GetSetting(user.Id)
+	setting.UseBingWallpaper = false
+	if err := UpdateSetting(alice, setting); err != nil {
+		t.Fatalf("保存用户设置失败: %v", err)
+	}
+	if GetSetting(user.Id).UseBingWallpaper {
+		t.Fatal("用户关闭使用必应壁纸后应保存为关闭")
+	}
+	if !GetSetting(adminID).UseBingWallpaper {
+		t.Fatal("普通用户关闭使用必应壁纸不应影响管理员")
+	}
+
+	// 壁纸保存目录与用户无关：所有用户共用同一个全局目录
+	if got, want := BingWallpaperDir(), filepath.Join(storageRoot(), bingWallpaperSubDir); got != want {
+		t.Fatalf("壁纸目录 = %q, want %q", got, want)
+	}
+	// 全局设置（用户数据目录、保存壁纸历史）仍只有管理员能改
+	adminSetting := GetSetting(adminID)
+	adminSetting.MemoFileDir = filepath.Join(t.TempDir(), "shared")
+	adminSetting.SaveBingWallpaper = true
+	if err := UpdateSetting(admin, adminSetting); err != nil {
+		t.Fatalf("管理员保存设置失败: %v", err)
+	}
+	userSetting := GetSetting(user.Id)
+	userSetting.MemoFileDir = filepath.Join(t.TempDir(), "hack")
+	userSetting.SaveBingWallpaper = false
+	if err := UpdateSetting(alice, userSetting); err != nil {
+		t.Fatalf("普通用户保存设置失败: %v", err)
+	}
+	if got := GetSetting(adminID); got.MemoFileDir != adminSetting.MemoFileDir || !got.SaveBingWallpaper {
+		t.Fatalf("普通用户不能修改服务器级设置: %+v", got)
+	}
+}

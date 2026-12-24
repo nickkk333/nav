@@ -65,8 +65,10 @@ export interface Setting {
   /** 前台首页是否隐藏顶部分类导航（打开后首页不渲染分类标签栏） */
   hideCatelogNav: boolean
   jumpTargetBlank: boolean
-  /** 首页背景图地址（后台上传返回的 url 或外链地址），留空时前台使用必应每日壁纸作为背景 */
+  /** 首页背景图地址（后台上传返回的 url 或外链地址），留空且开启「使用必应壁纸」时前台使用必应每日壁纸作为背景 */
   backgroundImage: string
+  /** 是否使用必应每日壁纸（每个用户独立配置，默认开启）：壁纸文件全局只保存一份，所有用户共用 */
+  useBingWallpaper: boolean
   /** 是否保留必应每日壁纸历史（服务器级设置，只有管理员能修改） */
   saveBingWallpaper: boolean
   /** 默认图标地址（后台上传返回的 url 或外链地址，相当于替换内置的 default.png） */

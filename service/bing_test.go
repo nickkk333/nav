@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSaveBingWallpaperDailyCopy(t *testing.T) {
@@ -109,7 +110,8 @@ func TestEnsureBingWallpaperKeepsHistoryWhenDisabled(t *testing.T) {
 	if err := os.MkdirAll(BingWallpaperDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	history := filepath.Join(BingWallpaperDir(), BingWallpaperBaseName+"-20261129-旧图.jpg")
+	// 文件名用今天的日期：视为今天已经下载过，不会触发网络下载
+	history := filepath.Join(BingWallpaperDir(), BingWallpaperBaseName+"-"+time.Now().Format("20060102")+"-旧图.jpg")
 	if err := os.WriteFile(history, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -159,5 +161,53 @@ func TestSaveBingWallpaperNoHistory(t *testing.T) {
 	}
 	if path, ok := GetBingWallpaperPath(); !ok || path != dailyPath {
 		t.Fatalf("首页壁纸路径 = %q, ok = %v, want %q", path, ok, dailyPath)
+	}
+}
+
+// TestEnsureBingWallpaperUpdatesOnVisit 首页访问时如果今天还没下载过当天壁纸，就自动拉取一次；
+// 下载成功后当天再次访问不再重复访问必应（修复每日壁纸不自动更新的问题）
+func TestEnsureBingWallpaperUpdatesOnVisit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(BingWallpaperDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 目录里只有昨天的历史壁纸：今天还没更新
+	yesterday := time.Now().AddDate(0, 0, -1).Format("20060102")
+	old := filepath.Join(BingWallpaperDir(), BingWallpaperBaseName+"-"+yesterday+"-昨天的图.jpg")
+	if err := os.WriteFile(old, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origFetch, origDownload := fetchBingWallpaperInfoFn, downloadBingWallpaperImageFn
+	defer func() {
+		fetchBingWallpaperInfoFn = origFetch
+		downloadBingWallpaperImageFn = origDownload
+		lastBingWallpaperTry = time.Time{}
+	}()
+	fetches := 0
+	fetchBingWallpaperInfoFn = func() (bingWallpaperInfo, error) {
+		fetches++
+		return bingWallpaperInfo{Url: "/today.jpg", Urlbase: "/today", Title: "今日壁纸"}, nil
+	}
+	downloadBingWallpaperImageFn = func(url string) ([]byte, string, error) {
+		return []byte("today"), ".jpg", nil
+	}
+	lastBingWallpaperTry = time.Time{}
+
+	EnsureBingWallpaper()
+
+	if fetches != 1 {
+		t.Fatalf("今天还没下载过时，首次访问应拉取一次当天壁纸，实际请求 %d 次", fetches)
+	}
+	daily := filepath.Join(BingWallpaperDir(), BingWallpaperDailyBaseName+".jpg")
+	if data, err := os.ReadFile(daily); err != nil || string(data) != "today" {
+		t.Fatalf("每日壁纸未更新为今天的内容: %q, err = %v", data, err)
+	}
+	if got := BingWallpaperTitle(); got != "今日壁纸" {
+		t.Fatalf("壁纸描述 = %q, want 今日壁纸", got)
+	}
+	// 今天已经更新过，后续访问直接复用，不再请求必应
+	EnsureBingWallpaper()
+	if fetches != 1 {
+		t.Fatalf("当天已更新后不应重复访问必应，实际请求 %d 次", fetches)
 	}
 }

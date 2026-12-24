@@ -40,7 +40,9 @@ func defaultSetting() types.Setting {
 		HideCatelogNav:      false,
 		JumpTargetBlank:     true,
 		BackgroundImage:     "",
-		DefaultLogo:         "",
+		// 默认使用必应每日壁纸（未设置首页背景图时生效）
+		UseBingWallpaper: true,
+		DefaultLogo:      "",
 		DefaultSearchEngine: 0,
 		ColorTheme:          DefaultColorTheme,
 		CardShowDuration:    DefaultCardShowDuration,
@@ -59,7 +61,7 @@ func GetSetting(userID int) types.Setting {
 		return setting
 	}
 	row := database.DB.QueryRow(`
-		SELECT id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, backgroundImage, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, memoFileDir, saveBingWallpaper
+		SELECT id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, backgroundImage, useBingWallpaper, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, memoFileDir, saveBingWallpaper
 		FROM nav_setting
 		WHERE user_id = ?
 		ORDER BY id ASC
@@ -72,6 +74,7 @@ func GetSetting(userID int) types.Setting {
 		hideCatelogNav      sql.NullBool
 		jumpTargetBlank     sql.NullBool
 		backgroundImage     sql.NullString
+		useBingWallpaper    sql.NullBool
 		defaultLogo         sql.NullString
 		defaultSearchEngine sql.NullInt64
 		colorTheme          sql.NullString
@@ -80,7 +83,7 @@ func GetSetting(userID int) types.Setting {
 		saveBingWallpaper   sql.NullBool
 	)
 	err := row.Scan(&setting.Id, &setting.Favicon, &setting.Title, &setting.GovRecord, &setting.Logo192, &setting.Logo512,
-		&hideAdmin, &hideGithub, &hideMemo, &hideCatelogNav, &jumpTargetBlank, &backgroundImage, &defaultLogo, &defaultSearchEngine,
+		&hideAdmin, &hideGithub, &hideMemo, &hideCatelogNav, &jumpTargetBlank, &backgroundImage, &useBingWallpaper, &defaultLogo, &defaultSearchEngine,
 		&colorTheme, &cardShowDuration, &memoFileDir, &saveBingWallpaper)
 	if err != nil {
 		if err != sql.ErrNoRows {
@@ -101,6 +104,11 @@ func GetSetting(userID int) types.Setting {
 	}
 	// 未设置时前台使用必应每日壁纸作为背景图
 	setting.BackgroundImage = backgroundImage.String
+	// 未设置（老库补列后的 NULL）时默认使用必应每日壁纸
+	setting.UseBingWallpaper = true
+	if useBingWallpaper.Valid {
+		setting.UseBingWallpaper = useBingWallpaper.Bool
+	}
 	// 未设置默认图标时前台用名称首字符占位（LogoFallback）
 	setting.DefaultLogo = defaultLogo.String
 	// 未设置默认搜索引擎时回落到「自动」（第一个启用的引擎）
@@ -158,10 +166,10 @@ func UpdateSetting(actor types.Actor, data types.Setting) error {
 	database.EnsureUserRows(userID)
 	_, err = database.DB.Exec(`
 		UPDATE nav_setting
-		SET favicon = ?, title = ?, govRecord = ?, logo192 = ?, logo512 = ?, hideAdmin = ?, hideGithub = ?, hideMemo = ?, hideCatelogNav = ?, jumpTargetBlank = ?, backgroundImage = ?, defaultLogo = ?, defaultSearchEngine = ?, colorTheme = ?, cardShowDuration = ?, memoFileDir = ?, saveBingWallpaper = ?
+		SET favicon = ?, title = ?, govRecord = ?, logo192 = ?, logo512 = ?, hideAdmin = ?, hideGithub = ?, hideMemo = ?, hideCatelogNav = ?, jumpTargetBlank = ?, backgroundImage = ?, useBingWallpaper = ?, defaultLogo = ?, defaultSearchEngine = ?, colorTheme = ?, cardShowDuration = ?, memoFileDir = ?, saveBingWallpaper = ?
 		WHERE id = (SELECT id FROM nav_setting WHERE user_id = ? ORDER BY id ASC LIMIT 1);
 		`, data.Favicon, data.Title, data.GovRecord, data.Logo192, data.Logo512,
-		data.HideAdmin, data.HideGithub, data.HideMemo, data.HideCatelogNav, data.JumpTargetBlank, data.BackgroundImage, data.DefaultLogo,
+		data.HideAdmin, data.HideGithub, data.HideMemo, data.HideCatelogNav, data.JumpTargetBlank, data.BackgroundImage, data.UseBingWallpaper, data.DefaultLogo,
 		data.DefaultSearchEngine, data.ColorTheme, data.CardShowDuration, data.MemoFileDir, data.SaveBingWallpaper, userID)
 	if err != nil {
 		return utils.CheckErr(err)

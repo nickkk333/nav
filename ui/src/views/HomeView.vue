@@ -330,15 +330,21 @@ const canSort = computed(() => canEdit.value && editMode.value && !isSearching.v
 /** 便签是私人数据（后端接口需要登录），未登录时不显示入口 */
 const showMemo = computed(() => canEdit.value && setting.value.hideMemo !== true)
 
-/** 首页全屏背景图：优先使用后台配置的地址，未配置时使用服务端下载的必应每日壁纸 */
+/** 首页全屏背景图：优先使用后台配置的地址；未配置且开启「使用必应壁纸」时使用服务端下载的必应每日壁纸 */
 const bgStyle = computed<CSSProperties>(() => {
+  const custom = setting.value.backgroundImage
+  const url = custom || (setting.value.useBingWallpaper !== false ? DEFAULT_BACKGROUND_IMAGE : '')
   // 过滤掉可能破坏 url() 语法的字符，避免异常地址影响整个样式
-  const url = (setting.value.backgroundImage || DEFAULT_BACKGROUND_IMAGE).replace(/["'()\\\s]/g, '')
-  return url ? { backgroundImage: `url("${url}")` } : {}
+  const safeUrl = url.replace(/["'()\\\s]/g, '')
+  return safeUrl ? { backgroundImage: `url("${safeUrl}")` } : {}
 })
 
-/** 当前背景是否是必应每日壁纸（未配置自定义背景，或显式填了壁纸地址） */
-const usingBingWallpaper = computed(() => !setting.value.backgroundImage || setting.value.backgroundImage === DEFAULT_BACKGROUND_IMAGE)
+/** 当前背景是否是必应每日壁纸（显式填了壁纸地址，或未配置自定义背景且用户开启了使用必应壁纸） */
+const usingBingWallpaper = computed(
+  () =>
+    setting.value.backgroundImage === DEFAULT_BACKGROUND_IMAGE ||
+    (!setting.value.backgroundImage && setting.value.useBingWallpaper !== false)
+)
 
 /** 每行展示的网站数量，小屏自动收敛，避免卡片过窄 */
 const cardsPerRow = computed(() => {

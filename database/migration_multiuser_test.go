@@ -100,6 +100,14 @@ func TestMigrateLegacyDatabaseToMultiUser(t *testing.T) {
 	if tokenOwner != adminID || settingUser != adminID || configUser != adminID {
 		t.Fatalf("旧 Token / 设置 / 网站配置应归到管理员名下: %d %d %d", tokenOwner, settingUser, configUser)
 	}
+	// 老库补列后默认使用必应壁纸
+	var useBing int
+	if err := DB.QueryRow(`SELECT useBingWallpaper FROM nav_setting WHERE user_id = ?;`, adminID).Scan(&useBing); err != nil {
+		t.Fatal(err)
+	}
+	if useBing != 1 {
+		t.Fatalf("老库升级后应默认使用必应壁纸: useBingWallpaper=%d", useBing)
+	}
 
 	var memoUser int
 	var memoContent string

@@ -20,6 +20,7 @@ const defaultSetting: Setting = {
   hideCatelogNav: false,
   jumpTargetBlank: true,
   backgroundImage: '',
+  useBingWallpaper: true,
   saveBingWallpaper: false,
   defaultLogo: '',
   defaultSearchEngine: 0,

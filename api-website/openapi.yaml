@@ -164,7 +164,13 @@ components:
           type: string
           description: >-
             首页背景图地址，可为后台上传接口返回的 url 或外链地址。
-            留空时前台会使用服务端保存的必应每日壁纸（/api/bingWallpaper）
+            留空且开启 useBingWallpaper 时前台会使用服务端保存的必应每日壁纸（/api/bingWallpaper）
+        useBingWallpaper:
+          type: boolean
+          description: >-
+            是否使用必应每日壁纸，每个用户独立配置，默认开启（老数据未设置时按开启处理）：
+            开启且未设置首页背景图时前台使用必应每日壁纸；关闭后即使首页背景图留空也不使用必应壁纸。
+            壁纸文件由服务端全局只保存一份，所有用户共用，不按用户重复保存
         saveBingWallpaper:
           type: boolean
           description: >-

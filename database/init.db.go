@@ -110,6 +110,7 @@ func createTables() {
 			hideCatelogNav BOOLEAN,
 			jumpTargetBlank BOOLEAN,
 			backgroundImage TEXT,
+			useBingWallpaper BOOLEAN DEFAULT 1,
 			defaultLogo TEXT,
 			defaultSearchEngine INTEGER,
 			colorTheme TEXT DEFAULT 'auto',
@@ -257,6 +258,9 @@ func migrateColumns() {
 	// 设置表表结构升级-20261130【是否保留必应每日壁纸历史】
 	// 默认关闭：只保留固定文件名的「每日壁纸.后缀」；开启后每天的壁纸按日期另存一份
 	addColumn("nav_setting", "saveBingWallpaper", `ALTER TABLE nav_setting ADD COLUMN saveBingWallpaper BOOLEAN DEFAULT 0;`)
+	// 设置表表结构升级-20261224【是否使用必应每日壁纸（每个用户独立配置，默认开启）】
+	// 壁纸文件本身全局只保存一份（BingWallpaperDir），该开关只决定前台是否使用必应壁纸作为背景
+	addColumn("nav_setting", "useBingWallpaper", `ALTER TABLE nav_setting ADD COLUMN useBingWallpaper BOOLEAN DEFAULT 1;`)
 	// 旧版曾单独配置壁纸目录（bingWallpaperDir 列），现已固定为便签附件目录下的「每日壁纸」：
 	// 该列不再读写，保留在旧数据库中不影响使用
 
@@ -437,9 +441,9 @@ func ensureUserRows(userID int) {
 		return
 	}
 	if count == 0 {
-		if _, err := DB.Exec(`INSERT INTO nav_setting (user_id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, saveBingWallpaper)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-			userID, "favicon.ico", "Nav", "", "logo192.png", "logo512.png", false, false, false, false, true, false); err != nil {
+		if _, err := DB.Exec(`INSERT INTO nav_setting (user_id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav, jumpTargetBlank, useBingWallpaper, saveBingWallpaper)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+			userID, "favicon.ico", "Nav", "", "logo192.png", "logo512.png", false, false, false, false, true, true, false); err != nil {
 			utils.CheckErr(err)
 		}
 	}

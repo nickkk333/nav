@@ -147,9 +147,9 @@ func CreateUser(name string) (types.User, error) {
 	if adminID > 0 {
 		if _, err := tx.Exec(`
 			INSERT INTO nav_setting (user_id, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav,
-				jumpTargetBlank, backgroundImage, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, memoFileDir, saveBingWallpaper)
+				jumpTargetBlank, backgroundImage, useBingWallpaper, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, memoFileDir, saveBingWallpaper)
 			SELECT ?, favicon, title, govRecord, logo192, logo512, hideAdmin, hideGithub, hideMemo, hideCatelogNav,
-				jumpTargetBlank, backgroundImage, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, '', 0
+				jumpTargetBlank, backgroundImage, useBingWallpaper, defaultLogo, defaultSearchEngine, colorTheme, cardShowDuration, '', 0
 			FROM nav_setting WHERE user_id = ? ORDER BY id ASC LIMIT 1;`, uid, adminID); err != nil {
 			return types.User{}, err
 		}

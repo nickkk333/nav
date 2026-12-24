@@ -37,6 +37,8 @@ const (
 	bingWallpaperFetchHour = 8
 	// bingWallpaperRetryInterval 下载失败后的重试间隔，避免离线时每次请求都去访问必应
 	bingWallpaperRetryInterval = 10 * time.Minute
+	// bingWallpaperRetryCheckInterval 定时任务到点没下载成功时，当天内的重试间隔
+	bingWallpaperRetryCheckInterval = 30 * time.Minute
 )
 
 var (
@@ -44,6 +46,10 @@ var (
 	bingWallpaperMu sync.Mutex
 	// lastBingWallpaperTry 上一次尝试下载的时间
 	lastBingWallpaperTry time.Time
+	// fetchBingWallpaperInfoFn 获取当天壁纸信息，单元测试可替换
+	fetchBingWallpaperInfoFn = fetchBingWallpaperInfo
+	// downloadBingWallpaperImageFn 下载壁纸图片，单元测试可替换
+	downloadBingWallpaperImageFn = utils.DownloadImage
 )
 
 // bingWallpaperInfo 必应接口返回的单张壁纸信息
@@ -87,14 +93,14 @@ func DownloadBingWallpaper() {
 	}
 	lastBingWallpaperTry = time.Now()
 
-	info, err := fetchBingWallpaperInfo()
+	info, err := fetchBingWallpaperInfoFn()
 	if err != nil {
 		logger.LogError("获取必应每日壁纸信息失败: %s", err)
 		return
 	}
 	for _, url := range bingWallpaperUrls(info) {
 		logger.LogInfo("开始下载必应每日壁纸: %s", url)
-		data, ext, err := utils.DownloadImage(url)
+		data, ext, err := downloadBingWallpaperImageFn(url)
 		if err != nil {
 			logger.LogError("下载必应每日壁纸失败(%s): %s", url, err)
 			continue
@@ -410,20 +416,22 @@ func bingWallpaperFiles() []string {
 	return files
 }
 
-// EnsureBingWallpaper 供进程启动与前台「每天首次访问」时调用：
-// 本地已经有壁纸图片就直接跳过（只保留最省的一次下载），并把最新历史壁纸同步成固定副本；
-// 本地还没有任何壁纸时才发起下载。关闭「保存必应壁纸」不影响已有文件，只是不再新增日期壁纸。
-// 下载失败只记录日志，不影响页面返回
+// EnsureBingWallpaper 供前台每天首次访问时兜底调用：
+// 今天还没下载过当天壁纸就触发一次下载（内部有并发保护与失败重试间隔，不会每次请求都访问必应）；
+// 已经下载过只确保固定副本存在。这样即使定时任务错过（进程晚启动、到点下载失败等），
+// 打开首页时也能自动更新到当天壁纸。下载失败只记录日志，沿用已有图片，不影响页面返回
 func EnsureBingWallpaper() {
-	if _, ok := GetBingWallpaperPath(); ok {
+	if BingWallpaperDownloadedToday() {
 		ensureBingWallpaperDailyCopy()
 		return
 	}
 	DownloadBingWallpaper()
 }
 
-// StartBingWallpaperScheduler 每天在固定整点触发一次壁纸下载
-// 与 EnsureTodayWallpaper 的首次访问兜底互为补充：
+// StartBingWallpaperScheduler 每天在固定整点触发一次壁纸下载；
+// 到点没下载成功时（离线、接口异常等）当天内每隔 bingWallpaperRetryCheckInterval 重试一次，
+// 直到成功或跨天，避免一整天都停留在旧壁纸。
+// 与 EnsureBingWallpaper 的首次访问兜底互为补充：
 // 机器长期不重启且无人访问时，靠这里的定时器把当天壁纸拉下来；
 // 是否真的下载由 DownloadBingWallpaper 内部判断，重复触发是安全的
 func StartBingWallpaperScheduler() {
@@ -436,6 +444,14 @@ func StartBingWallpaperScheduler() {
 		}
 		<-time.After(time.Until(next))
 		DownloadBingWallpaper()
+		for !BingWallpaperDownloadedToday() {
+			day := time.Now().Format("20060102")
+			<-time.After(bingWallpaperRetryCheckInterval)
+			if time.Now().Format("20060102") != day {
+				break
+			}
+			DownloadBingWallpaper()
+		}
 	}
 }
 
